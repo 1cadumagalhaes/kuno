@@ -26,9 +26,12 @@ classifiers = [
 ]
 urls = { Homepage = "https://github.com/1cadumagalhaes/kuno" }
 dependencies = [
+    "aiohttp>=3.14.5",
     "kubernetes-asyncio>=36.1.0",
-    "pyyaml>=6.0.3",
+    "orjson>=3.13.0",
+    "pyyaml>=6.0.4",
     "textual>=8.2.8",
+    "typing-extensions>=4.12.0",
 ]
 
 [project.scripts]
@@ -48,6 +51,8 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -67,7 +72,7 @@ known-first-party = ["kuno"]
 [tool.ty.environment]
 python = ".venv"
 python-version = "3.14"
-root = ["./src"]
+root = ["./src", "."]
 
 [tool.ty.src]
 include = ["src", "tests"]
