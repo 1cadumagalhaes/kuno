@@ -1,9 +1,10 @@
 [project]
 name = "kuno"
-version = "0.2.2"
+version = "0.3.0"
 description = "A terminal UI for Kubernetes focused on fast operational workflows"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
     { name = "1cadumagalhaes", email = "github@cadumagalhaes.dev" }
@@ -14,7 +15,6 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: System Administrators",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS :: MacOS X",
     "Programming Language :: Python :: 3.11",
@@ -26,28 +26,32 @@ classifiers = [
 ]
 urls = { Homepage = "https://github.com/1cadumagalhaes/kuno" }
 dependencies = [
-    "kubernetes-asyncio>=36.1.0",
-    "pyyaml>=6.0.3",
+    "aiohttp>=3.14.5",
+    "orjson>=3.13.0",
+    "pyyaml>=6.0.4",
     "textual>=8.2.8",
+    "typing-extensions>=4.12.0",
 ]
 
 [project.scripts]
 kuno = "kuno.cli:main"
 
 [build-system]
-requires = ["uv_build>=0.10.3,<0.13"]
+requires = ["uv_build>=0.13.15,<0.14"]
 build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "pytest>=9.0.2",
-    "pytest-asyncio>=1.3.0",
-    "ruff>=0.15.9",
-    "ty>=0.0.28",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
+    "ty>=1.4.0",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -56,18 +60,90 @@ src = ["src", "tests"]
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I", "UP", "S", "B", "SIM", "PTH", "PERF", "RUF", "LOG"]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "N",
+    "UP",
+    "S",
+    "B",
+    "SIM",
+    "PTH",
+    "PERF",
+    "RUF",
+    "LOG",
+    "C4",
+    "C90",
+    "ANN",
+    "ASYNC",
+    "SLF",
+    "SLOT",
+    "TC",
+    "TRY",
+    "DTZ",
+    "FBT",
+    "RET",
+    "PIE",
+    "FURB",
+    "ARG",
+    "ISC",
+    "TID",
+    "FA",
+    "A",
+    "PT",
+    "RSE",
+    "FLY",
+    "PL",
+    "T20",
+    "BLE",
+    "PGH",
+    "ERA",
+]
+ignore = ["COM812", "TRY003", "PLR2004", "PLR0913"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-branches = 12
+max-statements = 50
+max-returns = 8
+
+[tool.ruff.lint.flake8-annotations]
+mypy-init-return = true
+suppress-dummy-args = true
 
 [tool.ruff.lint.isort]
 known-first-party = ["kuno"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101"]
+"tests/**/*.py" = ["S101", "ANN", "SLF001", "ARG", "FBT", "PLR", "BLE001"]
+"scripts/**/*.py" = ["T201", "SLF001", "BLE001", "ANN", "E501", "PLC0415"]
+"src/kuno/cli.py" = ["T201"]
 
 [tool.ty.environment]
 python = ".venv"
-python-version = "3.14"
-root = ["./src"]
+python-version = "3.11"
+root = ["./src", "."]
 
 [tool.ty.src]
 include = ["src", "tests"]
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+disjoint-cast = "error"
+division-by-zero = "error"
+missing-override-decorator = "error"
+missing-type-argument = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+redundant-cast = "error"
+truthiness-test-of-none-union = "error"
+unsound-assignment = "error"
+unsound-return = "error"
+unsound-yield = "error"
+unused-ignore-comment = "error"
+unused-type-ignore-comment = "error"

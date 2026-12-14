@@ -1,188 +1,240 @@
+"""Typed commands, the command spec table and command-line autocompletion."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
-COMMANDS = (
-    "about",
-    "back",
-    "clear-evicted",
-    "clear-failed",
-    "clear-succeeded",
-    "config",
-    "containers",
-    "contexts",
-    "del",
-    "delete",
-    "deploy",
-    "deployments",
-    "events",
-    "help",
-    "hide-info",
-    "info",
-    "keys",
+from kuno.models import ExplorerView
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from kuno.models import ClearPodStatus
+
+ArgumentKind: TypeAlias = Literal["none", "context", "namespace", "theme"]
+SimpleAction: TypeAlias = Literal[
     "logs",
-    "namespace",
-    "namespaces",
-    "ns",
-    "pods",
-    "pvc",
-    "refresh",
+    "yaml",
+    "describe",
+    "events",
+    "delete",
     "restart",
-    "secrets",
-    "services",
-    "statefulsets",
-    "sts",
-    "svc",
-    "theme",
-    "ctx",
+    "config",
+    "back",
+    "refresh",
+    "keys",
+    "about",
     "version",
+    "help",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SimpleCmd:
+    action: SimpleAction
+    kind: Literal["simple"] = "simple"
+
+
+@dataclass(frozen=True, slots=True)
+class SwitchViewCmd:
+    view: ExplorerView
+    kind: Literal["switch-view"] = "switch-view"
+
+
+@dataclass(frozen=True, slots=True)
+class SwitchContextCmd:
+    context: str
+    kind: Literal["switch-context"] = "switch-context"
+
+
+@dataclass(frozen=True, slots=True)
+class SwitchNamespaceCmd:
+    namespace: str | None
+    kind: Literal["switch-namespace"] = "switch-namespace"
+
+
+@dataclass(frozen=True, slots=True)
+class ClearPodsCmd:
+    status: ClearPodStatus
+    kind: Literal["clear-pods"] = "clear-pods"
+
+
+@dataclass(frozen=True, slots=True)
+class SetThemeCmd:
+    theme: str | None
+    kind: Literal["set-theme"] = "set-theme"
+
+
+@dataclass(frozen=True, slots=True)
+class SetInfoCmd:
+    visible: bool
+    kind: Literal["set-info"] = "set-info"
+
+
+Command: TypeAlias = (
+    SimpleCmd
+    | SwitchViewCmd
+    | SwitchContextCmd
+    | SwitchNamespaceCmd
+    | ClearPodsCmd
+    | SetThemeCmd
+    | SetInfoCmd
 )
 
 
-@dataclass(slots=True)
-class ParsedCommand:
+@dataclass(frozen=True, slots=True)
+class CommandSpec:
+    """One command: how to build it, plus the argument domain used to complete it."""
+
     name: str
-    argument: str | None = None
+    description: str
+    build: Callable[[str | None], Command]
+    argument: ArgumentKind = "none"
+    aliases: tuple[str, ...] = ()
 
 
-def parse_command(raw: str) -> ParsedCommand:
-    text = raw.strip()
-    if not text:
-        raise ValueError("Empty command")
-    if text.startswith(":"):
-        text = text[1:].strip()
-    if not text:
-        raise ValueError("Empty command")
+def _fixed(command: Command) -> Callable[[str | None], Command]:
+    def build(_argument: str | None) -> Command:
+        return command
 
-    parts = text.split(maxsplit=1)
-    name = parts[0].lower()
-    argument = parts[1].strip() if len(parts) == 2 else None
+    return build
 
-    # Normalize aliases
-    normalized = _normalize_alias(name)
 
-    no_arg_commands = {
-        "about",
-        "back",
-        "clear-evicted",
-        "clear-failed",
+def _context(argument: str | None) -> Command:
+    if argument is None:
+        raise ValueError("This command requires an argument")
+    return SwitchContextCmd(context=argument)
+
+
+def _namespace(argument: str | None) -> Command:
+    return SwitchNamespaceCmd(namespace=argument)
+
+
+def _theme(argument: str | None) -> Command:
+    return SetThemeCmd(theme=argument)
+
+
+COMMAND_SPECS: tuple[CommandSpec, ...] = (
+    CommandSpec("about", "Show the about screen", _fixed(SimpleCmd("about"))),
+    CommandSpec("back", "Go back to the previous view", _fixed(SimpleCmd("back"))),
+    CommandSpec(
+        "clear-evicted", "Delete Evicted pods in this namespace", _fixed(ClearPodsCmd("Evicted"))
+    ),
+    CommandSpec(
+        "clear-failed", "Delete Failed pods in this namespace", _fixed(ClearPodsCmd("Failed"))
+    ),
+    CommandSpec(
         "clear-succeeded",
-        "config",
+        "Delete Succeeded pods in this namespace",
+        _fixed(ClearPodsCmd("Succeeded")),
+    ),
+    CommandSpec("config", "Open the kuno config file", _fixed(SimpleCmd("config"))),
+    CommandSpec(
         "containers",
-        "contexts",
-        "del",
-        "deploy",
-        "events",
-        "help",
-        "hide-info",
-        "info",
-        "keys",
-        "logs",
-        "namespaces",
-        "pods",
-        "pvc",
-        "refresh",
-        "restart",
-        "secrets",
-        "sts",
-        "svc",
-        "version",
-    }
+        "Show containers of the selected pod",
+        _fixed(SwitchViewCmd(ExplorerView.CONTAINERS)),
+    ),
+    CommandSpec(
+        "contexts", "List Kubernetes contexts", _fixed(SwitchViewCmd(ExplorerView.CONTEXTS))
+    ),
+    CommandSpec("ctx", "Switch to the given context", _context, "context"),
+    CommandSpec(
+        "del", "Delete the selected resource", _fixed(SimpleCmd("delete")), aliases=("delete",)
+    ),
+    CommandSpec(
+        "deployments",
+        "List deployments",
+        _fixed(SwitchViewCmd(ExplorerView.DEPLOYMENTS)),
+        aliases=("deploy",),
+    ),
+    CommandSpec("describe", "Describe the selected resource", _fixed(SimpleCmd("describe"))),
+    CommandSpec("events", "Show events for the selected resource", _fixed(SimpleCmd("events"))),
+    CommandSpec("help", "Show every command", _fixed(SimpleCmd("help"))),
+    CommandSpec("hide-info", "Hide the info panel", _fixed(SetInfoCmd(visible=False))),
+    CommandSpec("info", "Show the info panel", _fixed(SetInfoCmd(visible=True))),
+    CommandSpec("keys", "Toggle the key hints footer", _fixed(SimpleCmd("keys"))),
+    CommandSpec("logs", "Open logs for the selected resource", _fixed(SimpleCmd("logs"))),
+    CommandSpec("namespaces", "List namespaces", _fixed(SwitchViewCmd(ExplorerView.NAMESPACES))),
+    CommandSpec("ns", "Switch to the given namespace", _namespace, "namespace", ("namespace",)),
+    CommandSpec("pods", "List pods", _fixed(SwitchViewCmd(ExplorerView.PODS))),
+    CommandSpec("pvc", "List persistent volume claims", _fixed(SwitchViewCmd(ExplorerView.PVC))),
+    CommandSpec("refresh", "Refresh the current view", _fixed(SimpleCmd("refresh"))),
+    CommandSpec("restart", "Restart the selected workload", _fixed(SimpleCmd("restart"))),
+    CommandSpec("secrets", "List secrets", _fixed(SwitchViewCmd(ExplorerView.SECRETS))),
+    CommandSpec(
+        "services", "List services", _fixed(SwitchViewCmd(ExplorerView.SERVICES)), aliases=("svc",)
+    ),
+    CommandSpec(
+        "statefulsets",
+        "List statefulsets",
+        _fixed(SwitchViewCmd(ExplorerView.STATEFULSETS)),
+        aliases=("sts",),
+    ),
+    CommandSpec("theme", "Set the theme, or reset it when unnamed", _theme, "theme"),
+    CommandSpec("version", "Show the kuno version", _fixed(SimpleCmd("version"))),
+    CommandSpec("yaml", "Show the YAML of the selected resource", _fixed(SimpleCmd("yaml"))),
+)
 
-    if normalized == "ns":
-        if argument is None:
-            return ParsedCommand(name="ns")
-        return ParsedCommand(name="ns", argument=argument)
+_SPECS_BY_NAME: dict[str, CommandSpec] = {
+    name: spec for spec in COMMAND_SPECS for name in (spec.name, *spec.aliases)
+}
 
-    if normalized == "ctx":
-        if argument is None:
-            raise ValueError(f"Command '{name}' requires an argument")
-        return ParsedCommand(name="ctx", argument=argument)
+COMMAND_NAMES: tuple[str, ...] = tuple(sorted(_SPECS_BY_NAME))
 
-    if normalized == "theme":
-        return ParsedCommand(name="theme", argument=argument)
+_LABELS: dict[ArgumentKind, str] = {
+    "none": "",
+    "context": " <context>",
+    "namespace": " [namespace]",
+    "theme": " [theme]",
+}
 
-    if normalized in no_arg_commands:
-        if argument is not None:
-            raise ValueError(f"Command '{name}' does not take arguments")
-        return ParsedCommand(name=normalized)
-
-    raise ValueError(f"Unknown command: {name}")
+COMMAND_DESCRIPTIONS: tuple[tuple[str, str], ...] = tuple(
+    (f":{spec.name}{_LABELS[spec.argument]}", spec.description) for spec in COMMAND_SPECS
+)
 
 
-def _normalize_alias(name: str) -> str:
-    alias_map: dict[str, str] = {
-        "delete": "del",
-        "services": "svc",
-        "statefulsets": "sts",
-        "deployments": "deploy",
-        "namespace": "ns",
-    }
-    return alias_map.get(name, name)
+def parse_command(raw: str) -> Command:
+    """Parse a command line such as ``:pods`` or ``:ctx prod`` into a typed command."""
+    text = raw.strip().removeprefix(":").strip()
+    if not text:
+        raise ValueError("Empty command")
+    parts = text.split(maxsplit=1)
+    token = parts[0].lower()
+    argument = parts[1].strip() if len(parts) > 1 else ""
+    spec = _SPECS_BY_NAME.get(token)
+    if spec is None:
+        raise ValueError(f"Unknown command: {token}")
+    if spec.argument == "none" and argument:
+        raise ValueError(f"Command '{token}' does not take arguments")
+    if spec.argument == "context" and not argument:
+        raise ValueError(f"Command '{token}' requires an argument")
+    return spec.build(argument or None)
 
 
 def suggest_commands(
     raw: str,
     *,
-    contexts: list[str],
-    namespaces: list[str],
-    themes: list[str],
+    contexts: Sequence[str],
+    namespaces: Sequence[str],
+    themes: Sequence[str],
 ) -> list[str]:
-    text = raw
-    if text.startswith(":"):
-        text = text[1:]
-
-    if not text.strip():
-        return list(COMMANDS)
-
-    if text.endswith(" "):
-        parts = text.strip().split(maxsplit=1)
-        if len(parts) != 1:
-            return []
-        return _argument_suggestions(
-            parts[0].lower(), "", contexts=contexts, namespaces=namespaces, themes=themes
-        )
-
-    parts = text.split(maxsplit=1)
-    if len(parts) == 1:
-        command = parts[0].lower()
-        argument_suggestions = _argument_suggestions(
-            command,
-            "",
-            contexts=contexts,
-            namespaces=namespaces,
-            themes=themes,
-        )
-        if argument_suggestions:
-            return argument_suggestions
-        return [candidate for candidate in COMMANDS if candidate.startswith(command)]
-
-    name = parts[0].lower()
-    argument = parts[1]
-    return _argument_suggestions(
-        name, argument, contexts=contexts, namespaces=namespaces, themes=themes
-    )
-
-
-def _argument_suggestions(
-    name: str,
-    argument: str,
-    *,
-    contexts: list[str],
-    namespaces: list[str],
-    themes: list[str],
-) -> list[str]:
-    source: list[str]
-    if name == "ctx":
-        source = contexts
-    elif name == "ns":
-        source = namespaces
-    elif name == "theme":
-        source = themes
-    else:
+    """Return completions for ``raw``, keeping a leading ``:`` the user already typed."""
+    leading = raw.lstrip()
+    prefix = ":" if leading.startswith(":") else ""
+    body = (leading[1:] if prefix else leading).lstrip().replace("\t", " ")
+    token, separator, rest = body.partition(" ")
+    token = token.lower()
+    if token == "":
+        return [f"{prefix}{name}" for name in COMMAND_NAMES]
+    if separator == "":
+        return [f"{prefix}{name}" for name in COMMAND_NAMES if name.startswith(token)]
+    spec = _SPECS_BY_NAME.get(token)
+    if spec is None:
         return []
-
-    candidates = [f"{name} {c}" for c in source if c.startswith(argument)]
-    if argument == "" and name in ("ns", "ctx"):
-        candidates.insert(0, name)
-    return candidates
+    taken = rest.strip().lower()
+    values = {"context": contexts, "namespace": namespaces, "theme": themes}.get(spec.argument, ())
+    matches = [f"{prefix}{token} {value}" for value in values if value.lower().startswith(taken)]
+    if not taken and spec.argument in ("namespace", "theme"):
+        matches.insert(0, f"{prefix}{token}")
+    return matches

@@ -1,115 +1,237 @@
+"""Tests for command parsing, the command spec table, and completion."""
+
+from __future__ import annotations
+
 import pytest
 
-from kuno.commands import ParsedCommand, parse_command, suggest_commands
+from kuno.commands import (
+    COMMAND_DESCRIPTIONS,
+    COMMAND_NAMES,
+    COMMAND_SPECS,
+    ClearPodsCmd,
+    Command,
+    SetInfoCmd,
+    SetThemeCmd,
+    SimpleCmd,
+    SwitchContextCmd,
+    SwitchNamespaceCmd,
+    SwitchViewCmd,
+    parse_command,
+    suggest_commands,
+)
+from kuno.models import ExplorerView
+
+_CONTEXTS = ["dev", "prod"]
+_NAMESPACES = ["airflow", "billing"]
+_THEMES = ["gruvbox", "nord"]
+
+
+def _suggest(raw: str) -> list[str]:
+    return suggest_commands(raw, contexts=_CONTEXTS, namespaces=_NAMESPACES, themes=_THEMES)
 
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        (":about", ParsedCommand(name="about")),
-        (":containers", ParsedCommand(name="containers")),
-        (":deploy", ParsedCommand(name="deploy")),
-        (":keys", ParsedCommand(name="keys")),
-        (":logs", ParsedCommand(name="logs")),
-        (":pods", ParsedCommand(name="pods")),
-        (":pvc", ParsedCommand(name="pvc")),
-        ("refresh", ParsedCommand(name="refresh")),
-        (":secrets", ParsedCommand(name="secrets")),
-        (":sts", ParsedCommand(name="sts")),
-        (":info", ParsedCommand(name="info")),
-        (":hide-info", ParsedCommand(name="hide-info")),
-        (":theme", ParsedCommand(name="theme")),
-        (":theme nord", ParsedCommand(name="theme", argument="nord")),
-        (":svc", ParsedCommand(name="svc")),
-        (":ns airflow", ParsedCommand(name="ns", argument="airflow")),
-        (":ctx prod", ParsedCommand(name="ctx", argument="prod")),
-        (":clear-failed", ParsedCommand(name="clear-failed")),
-        (":clear-succeeded", ParsedCommand(name="clear-succeeded")),
-        (":clear-evicted", ParsedCommand(name="clear-evicted")),
-        (":version", ParsedCommand(name="version")),
-        # Aliases
-        (":delete", ParsedCommand(name="del")),
-        (":services", ParsedCommand(name="svc")),
-        (":statefulsets", ParsedCommand(name="sts")),
-        (":deployments", ParsedCommand(name="deploy")),
-        (":namespace", ParsedCommand(name="ns")),
-        (":namespace airflow", ParsedCommand(name="ns", argument="airflow")),
+        (":about", SimpleCmd("about")),
+        (":version", SimpleCmd("version")),
+        (":logs", SimpleCmd("logs")),
+        (":yaml", SimpleCmd("yaml")),
+        (":describe", SimpleCmd("describe")),
+        (":events", SimpleCmd("events")),
+        (":restart", SimpleCmd("restart")),
+        (":back", SimpleCmd("back")),
+        (":refresh", SimpleCmd("refresh")),
+        (":keys", SimpleCmd("keys")),
+        (":config", SimpleCmd("config")),
+        (":help", SimpleCmd("help")),
+        (":del", SimpleCmd("delete")),
+        (":pods", SwitchViewCmd(ExplorerView.PODS)),
+        (":containers", SwitchViewCmd(ExplorerView.CONTAINERS)),
+        (":contexts", SwitchViewCmd(ExplorerView.CONTEXTS)),
+        (":namespaces", SwitchViewCmd(ExplorerView.NAMESPACES)),
+        (":pvc", SwitchViewCmd(ExplorerView.PVC)),
+        (":secrets", SwitchViewCmd(ExplorerView.SECRETS)),
+        (":ctx prod", SwitchContextCmd(context="prod")),
+        (":ns airflow", SwitchNamespaceCmd(namespace="airflow")),
+        (":ns", SwitchNamespaceCmd(namespace=None)),
+        (":clear-failed", ClearPodsCmd("Failed")),
+        (":clear-succeeded", ClearPodsCmd("Succeeded")),
+        (":clear-evicted", ClearPodsCmd("Evicted")),
+        (":theme nord", SetThemeCmd(theme="nord")),
+        (":theme", SetThemeCmd(theme=None)),
+        (":info", SetInfoCmd(visible=True)),
+        (":hide-info", SetInfoCmd(visible=False)),
     ],
 )
-def test_parse_command_supports_current_command_set(raw: str, expected: ParsedCommand) -> None:
+def test_parse_command_builds_every_command_variant(raw: str, expected: Command) -> None:
     assert parse_command(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["", ":", ":unknown", ":pods extra"])
-def test_parse_command_rejects_invalid_input(raw: str) -> None:
-    with pytest.raises(ValueError):
-        parse_command(raw)
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (":deploy", SwitchViewCmd(ExplorerView.DEPLOYMENTS)),
+        (":deployments", SwitchViewCmd(ExplorerView.DEPLOYMENTS)),
+        (":svc", SwitchViewCmd(ExplorerView.SERVICES)),
+        (":services", SwitchViewCmd(ExplorerView.SERVICES)),
+        (":sts", SwitchViewCmd(ExplorerView.STATEFULSETS)),
+        (":statefulsets", SwitchViewCmd(ExplorerView.STATEFULSETS)),
+        (":delete", SimpleCmd("delete")),
+        (":namespace airflow", SwitchNamespaceCmd(namespace="airflow")),
+        (":namespace", SwitchNamespaceCmd(namespace=None)),
+    ],
+)
+def test_parse_command_resolves_aliases(raw: str, expected: Command) -> None:
+    assert parse_command(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [":pods", "pods", "  :pods  ", "\t:pods\n", ": PODS", ":PoDs", ":pods "],
+)
+def test_parse_command_tolerates_whitespace_case_and_a_leading_colon(raw: str) -> None:
+    assert parse_command(raw) == SwitchViewCmd(ExplorerView.PODS)
 
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        (
-            "",
-            [
-                "about",
-                "back",
-                "clear-evicted",
-                "clear-failed",
-                "clear-succeeded",
-                "config",
-                "containers",
-                "contexts",
-                "del",
-                "delete",
-                "deploy",
-                "deployments",
-                "events",
-                "help",
-                "hide-info",
-                "info",
-                "keys",
-                "logs",
-                "namespace",
-                "namespaces",
-                "ns",
-                "pods",
-                "pvc",
-                "refresh",
-                "restart",
-                "secrets",
-                "services",
-                "statefulsets",
-                "sts",
-                "svc",
-                "theme",
-                "ctx",
-                "version",
-            ],
-        ),
-        ("co", ["config", "containers", "contexts"]),
-        ("de", ["del", "delete", "deploy", "deployments"]),
-        ("ev", ["events"]),
-        ("in", ["info"]),
-        ("lo", ["logs"]),
-        ("pv", ["pvc"]),
-        ("re", ["refresh", "restart"]),
-        ("sec", ["secrets"]),
-        ("st", ["statefulsets", "sts"]),
-        ("sv", ["svc"]),
-        ("ns ", ["ns", "ns airflow", "ns billing"]),
-        ("ns bi", ["ns billing"]),
-        ("ctx p", ["ctx prod"]),
-        ("theme n", ["theme nord"]),
+        (":ns  airflow ", SwitchNamespaceCmd(namespace="airflow")),
+        (":ns\tairflow", SwitchNamespaceCmd(namespace="airflow")),
+        (":ctx   prod", SwitchContextCmd(context="prod")),
+        (":theme\tnord", SetThemeCmd(theme="nord")),
+        (":theme   gruvbox vim", SetThemeCmd(theme="gruvbox vim")),
     ],
 )
-def test_suggest_commands_returns_contextual_matches(raw: str, expected: list[str]) -> None:
-    assert (
-        suggest_commands(
-            raw,
-            contexts=["dev", "prod"],
-            namespaces=["airflow", "billing"],
-            themes=["gruvbox", "nord"],
-        )
-        == expected
-    )
+def test_parse_command_strips_the_argument(raw: str, expected: Command) -> None:
+    assert parse_command(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "match"),
+    [
+        ("", "Empty command"),
+        (":", "Empty command"),
+        ("   ", "Empty command"),
+        (":\t\n", "Empty command"),
+        (":nope", "Unknown command: nope"),
+        ("::pods", r"Unknown command: :pods"),
+        (":pods:", "Unknown command: pods:"),
+        (":ctx:", "Unknown command: ctx:"),
+        (":pods extra", "Command 'pods' does not take arguments"),
+        (":about x", "Command 'about' does not take arguments"),
+        (":clear-failed x", "Command 'clear-failed' does not take arguments"),
+        (":ctx", "Command 'ctx' requires an argument"),
+        (":ctx   ", "Command 'ctx' requires an argument"),
+    ],
+)
+def test_parse_command_rejects_invalid_input(raw: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        parse_command(raw)
+
+
+def test_command_names_are_unique_and_sorted() -> None:
+    alias_count = sum(len(spec.aliases) for spec in COMMAND_SPECS)
+
+    assert len(COMMAND_NAMES) == len(COMMAND_SPECS) + alias_count
+    assert len(COMMAND_NAMES) == 35
+    assert list(COMMAND_NAMES) == sorted(COMMAND_NAMES)
+    assert len(set(COMMAND_NAMES)) == len(COMMAND_NAMES)
+
+
+def test_every_spec_resolves_through_its_name_and_aliases() -> None:
+    for spec in COMMAND_SPECS:
+        argument = "prod" if spec.argument == "context" else None
+        expected = spec.build(argument)
+
+        assert parse_command(f":{spec.name} {argument or ''}".strip()) == expected
+        for alias in spec.aliases:
+            assert parse_command(f":{alias} {argument or ''}".strip()) == expected
+
+
+def test_command_descriptions_hang_off_the_canonical_specs() -> None:
+    described = dict(COMMAND_DESCRIPTIONS)
+
+    assert described[":pods"] == "List pods"
+    assert described[":ctx <context>"] == "Switch to the given context"
+    assert described[":ns [namespace]"] == "Switch to the given namespace"
+    assert described[":theme [theme]"] == "Set the theme, or reset it when unnamed"
+    assert len(COMMAND_DESCRIPTIONS) == len(COMMAND_SPECS)
+
+
+def test_suggest_commands_lists_every_command_without_a_prefix() -> None:
+    assert _suggest("") == list(COMMAND_NAMES)
+    assert _suggest("   ") == list(COMMAND_NAMES)
+    assert _suggest("\t") == list(COMMAND_NAMES)
+
+
+def test_suggest_commands_keeps_a_typed_colon() -> None:
+    assert _suggest(":") == [f":{name}" for name in COMMAND_NAMES]
+    assert _suggest("  :po") == [":pods"]
+    assert _suggest("\t:pv") == [":pvc"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("co", ["config", "containers", "contexts"]),
+        ("de", ["del", "delete", "deploy", "deployments", "describe"]),
+        ("in", ["info"]),
+        ("sv", ["svc"]),
+        ("st", ["statefulsets", "sts"]),
+        ("n", ["namespace", "namespaces", "ns"]),
+        ("zz", []),
+        ("PODS", ["pods"]),
+    ],
+)
+def test_suggest_commands_matches_command_prefixes(raw: str, expected: list[str]) -> None:
+    assert _suggest(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("ctx ", ["ctx dev", "ctx prod"]),
+        ("ctx p", ["ctx prod"]),
+        (":ctx d", [":ctx dev"]),
+        ("ctx zzz", []),
+        ("ctx pr od", []),
+    ],
+)
+def test_suggest_commands_completes_context_values(raw: str, expected: list[str]) -> None:
+    assert _suggest(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("ns ", ["ns", "ns airflow", "ns billing"]),
+        ("ns bi", ["ns billing"]),
+        (":ns\tair", [":ns airflow"]),
+        (":namespace a", [":namespace airflow"]),
+        ("ns zzz", []),
+    ],
+)
+def test_suggest_commands_completes_namespace_values(raw: str, expected: list[str]) -> None:
+    assert _suggest(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("theme ", ["theme", "theme gruvbox", "theme nord"]),
+        ("theme n", ["theme nord"]),
+        (":theme g", [":theme gruvbox"]),
+        ("theme zzz", []),
+    ],
+)
+def test_suggest_commands_completes_theme_values(raw: str, expected: list[str]) -> None:
+    assert _suggest(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["pods ", "pods x", "nope ", ":nope ", "help arg"])
+def test_suggest_commands_returns_nothing_for_arguments_of_argumentless_commands(
+    raw: str,
+) -> None:
+    assert _suggest(raw) == []

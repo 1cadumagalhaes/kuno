@@ -1,3014 +1,1153 @@
-import pytest
-from pytest import MonkeyPatch
-from textual.containers import Vertical, VerticalScroll
-from textual.widgets import Button, DataTable, Input, Static
+"""End-to-end tests for the Textual app: explorer, viewers, modals and logs."""
 
-from kuno.app import AboutScreen, KunoApp, LogsScreen
-from kuno.k8s.config import UnknownContextError
-from kuno.log_view import LogView
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias, cast
+
+from rich.text import Text
+from tests.fakes import (
+    FakeKubeClient,
+    raw_deployment,
+    raw_event,
+    raw_namespace,
+    raw_pod,
+    raw_pvc,
+    raw_statefulset,
+)
+from textual.content import Content
+from textual.coordinate import Coordinate
+from textual.events import MouseScrollUp
+from textual.geometry import Offset
+from textual.selection import Selection
+from textual.style import Style as TextualStyle
+from textual.widgets import DataTable, Input, Static
+
+from kuno.app import KunoApp
+from kuno.config import KunoConfig
+from kuno.k8s.client import KubeApiError, WatchEvent
 from kuno.logs import LogMode
 from kuno.models import (
-    ContainerSummary,
-    ContextSummary,
-    DeploymentSummary,
     ExplorerView,
-    NamespaceSummary,
+    NamespaceRow,
+    PodRow,
     PodSource,
-    PodSummary,
-    PvcSummary,
-    SecretSummary,
-    ServiceSummary,
     StartupConfig,
-    StatefulSetSummary,
+    WorkloadSource,
 )
+from kuno.system_theme import contrast_ratio
+from kuno.ui.explorer import ExplorerScreen, ExplorerTable
+from kuno.ui.log_view import LogView
+from kuno.ui.logs_screen import LogsScreen
+from kuno.ui.modals import ConfigScreen, ConfirmActionScreen, SplashScreen
+from kuno.ui.viewer import DescribeScreen, EventsScreen, ManifestScreen
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+    from pathlib import Path
+
+    import pytest
+    from textual.containers import VerticalScroll
+    from textual.pilot import Pilot
+    from textual.widgets import Select
+
+_JsonRoute: TypeAlias = (
+    "dict[str, object] | Exception | Callable[[Mapping[str, str] | None], dict[str, object]]"
+)
+_TextRoute: TypeAlias = "str | Exception | Callable[[Mapping[str, str] | None], str]"
+_StreamRoute: TypeAlias = "list[str] | Exception"
+
+_PAYMENTS = "/api/v1/namespaces/payments"
+_APPS = "/apis/apps/v1/namespaces/payments"
+_SERVED_NAMESPACES = ("payments", "default")
+_KNOWN_CONTEXTS = frozenset({"prod", "staging"})
+_STRATEGIC_MERGE = "application/strategic-merge-patch+json"
+
+PODS = f"{_PAYMENTS}/pods"
+EVENTS = f"{_PAYMENTS}/events"
+DEPLOYMENTS = f"{_APPS}/deployments"
+NAMESPACES = "/api/v1/namespaces"
+DESCRIBE_POD = f"{PODS}/api-0"
 
 
-@pytest.fixture(autouse=True)
-def _no_save_config(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setattr("kuno.app.save_config", lambda config: None)
+def _pod_path(name: str) -> str:
+    """The path of one pod in the payments namespace."""
+    return f"{PODS}/{name}"
 
 
-@pytest.mark.asyncio
-async def test_app_starts_in_pods_view(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
+def _log_path(name: str, namespace: str = "payments") -> str:
+    """The log path of one pod."""
+    return f"/api/v1/namespaces/{namespace}/pods/{name}/log"
 
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
 
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
+def _name_of(raw: Mapping[str, object]) -> str:
+    """The ``metadata.name`` of a raw fixture."""
+    metadata = cast("Mapping[str, object]", raw["metadata"])
+    return cast("str", metadata["name"])
 
-        async def __aenter__(self):
-            return self
 
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
+def _items(items: Sequence[Mapping[str, object]], resource_version: str = "") -> dict[str, object]:
+    """A Kubernetes list payload; it is watchable only with a resource version."""
+    payload: dict[str, object] = {"items": [dict(item) for item in items]}
+    if resource_version:
+        payload["metadata"] = {"resourceVersion": resource_version}
+    return payload
 
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["payments"]
 
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
+class _Notify(NamedTuple):
+    """One captured notification."""
+
+    message: str
+    severity: str
+
+
+class _Cluster:
+    """Raw fixtures served by the fake API, plus every client the app opened."""
+
+    def __init__(self) -> None:
+        self.pods: list[dict[str, object]] = [
+            raw_pod("api-0", containers=("app", "sidecar"), owners=(("ReplicaSet", "api-rs"),)),
+            raw_pod("solo-0", containers=("solo",)),
+            raw_pod("db-0", containers=("pg",), owners=(("StatefulSet", "db"),)),
+            raw_pod("crash-0", ready=False, restarts=4, waiting_reason="CrashLoopBackOff"),
+            raw_pod("failed-0", phase="Failed", ready=False),
         ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        assert app.current_view is ExplorerView.PODS
-        assert pod_panel.border_title == "Pods"
-        assert app.query_one("#pod-table", DataTable).row_count == 1
-
-
-@pytest.mark.asyncio
-async def test_shortcut_guide_shows_current_view_and_commands(monkeypatch) -> None:
-    monkeypatch.setattr("kuno.app.load_startup_targets", lambda config: config)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client, namespace: str) -> list[PodSummary]:
-        return []
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("question_mark")
-        await pilot.pause()
-        panel = app.screen.query_one("#shortcuts-screen")
-        content = "\n".join(str(widget.render()) for widget in panel.query(Static))
-        shortcut_panel = app.screen.query_one("#shortcuts-panel")
-        assert shortcut_panel.size.width < app.size.width
-        assert "CURRENT VIEW: PODS" in content
-        assert "COMMAND PALETTE" in content
-        assert "Ctrl+X" in content
-        assert "Open containers" in content
-        assert "LOGS SCREEN" not in content
-        await pilot.press("escape")
-        await pilot.pause()
-        assert not app.screen.query("#shortcuts-screen")
-
-
-@pytest.mark.asyncio
-async def test_app_selecting_context_opens_namespaces(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr(
-        "kuno.app.load_context_summaries",
-        lambda: [
-            ContextSummary(
-                name="prod",
-                cluster="prod-cluster",
-                user="prod-user",
-                namespace="payments",
-                current="*",
-            )
-        ],
-    )
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["payments"]
-
-    async def fake_list_namespace_summaries(
-        kube_client: FakeKubeClient, *, current_namespace: str | None
-    ) -> list[NamespaceSummary]:
-        assert current_namespace == "payments"
-        return [NamespaceSummary(name="payments", status="Active", age="1h", current="*")]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-    monkeypatch.setattr("kuno.app.list_namespace_summaries", fake_list_namespace_summaries)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTEXTS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        assert app.current_view is ExplorerView.NAMESPACES
-        assert pod_panel.border_title == "Namespaces"
-
-
-@pytest.mark.asyncio
-async def test_app_selecting_namespace_opens_pods(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr(
-        "kuno.app.load_context_summaries",
-        lambda: [
-            ContextSummary(
-                name="prod",
-                cluster="prod-cluster",
-                user="prod-user",
-                namespace="payments",
-                current="*",
-            )
-        ],
-    )
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["payments"]
-
-    async def fake_list_namespace_summaries(
-        kube_client: FakeKubeClient, *, current_namespace: str | None
-    ) -> list[NamespaceSummary]:
-        return [NamespaceSummary(name="payments", status="Active", age="1h", current="*")]
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        assert namespace == "payments"
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
+        self.deployments: list[dict[str, object]] = [raw_deployment("api")]
+        self.statefulsets: list[dict[str, object]] = [raw_statefulset("db")]
+        self.pvcs: list[dict[str, object]] = [raw_pvc("data-0")]
+        self.namespaces: list[dict[str, object]] = [
+            raw_namespace("kube-system"),
+            raw_namespace("payments"),
+            raw_namespace("default"),
         ]
+        self.events: list[dict[str, object]] = [
+            raw_event("api-0.1"),
+            raw_event("api-0.2", reason="Pulled", message="pulled image"),
+        ]
+        self.replicasets: dict[str, dict[str, object]] = {
+            "api-rs": {
+                "metadata": {
+                    "name": "api-rs",
+                    "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": True}],
+                }
+            }
+        }
+        self.usage_pods: tuple[str, ...] = ("api-0",)
+        self.log_pods: tuple[str, ...] = ("api-0", "solo-0")
+        self.resource_version = ""
+        self.watch: list[WatchEvent] = []
+        self.log_lines: list[str] = []
+        self.stream_lines: list[str] = []
+        self.pods_error: Exception | None = None
+        self.clients: list[FakeKubeClient] = []
 
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-    monkeypatch.setattr("kuno.app.list_namespace_summaries", fake_list_namespace_summaries)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
+    @property
+    def client(self) -> FakeKubeClient:
+        """The client the app opened last."""
+        return self.clients[-1]
 
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTEXTS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        assert app.current_view is ExplorerView.PODS
-        assert pod_panel.border_title == "Pods"
-
-
-@pytest.mark.asyncio
-async def test_context_switch_remembers_and_validates_namespaces(monkeypatch) -> None:
-    resolved_inputs: list[StartupConfig] = []
-
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        resolved_inputs.append(startup_config)
-        return StartupConfig(
-            context=startup_config.context,
-            namespace=startup_config.namespace or "default",
+    def build(
+        self, context: str, config_file: str | None = None, *, reusable: bool = False
+    ) -> FakeKubeClient:
+        """Stand in for ``KubeClient`` so no socket is ever opened."""
+        routes: dict[str, _JsonRoute] = {NAMESPACES: _items(self.namespaces)}
+        text_routes: dict[str, _TextRoute] = {}
+        streams: dict[str, _StreamRoute] = {}
+        for namespace in _SERVED_NAMESPACES:
+            routes.update(self._namespace_routes(namespace))
+            for name in self.log_pods:
+                text_routes[_log_path(name, namespace)] = "\n".join(self.log_lines)
+                streams[_log_path(name, namespace)] = list(self.stream_lines)
+        if context not in _KNOWN_CONTEXTS:
+            error = KubeApiError(f"Unknown context: {context}", status=400)
+            routes = dict.fromkeys(routes, error)
+        client = FakeKubeClient(
+            context,
+            config_file,
+            reusable=reusable,
+            json_routes=routes,
+            text_routes=text_routes,
+            log_streams=streams,
+            watch_events={PODS: self.watch},
         )
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["payments"] if kube_client.context == "prod" else ["default"]
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1h",
-                cpu="100m",
-                memory="128Mi",
-                containers="api",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-
-        app._command_context("dev")
-        await pilot.pause()
-        assert app.state.namespace_for("prod") == "payments"
-        assert app.resolved_startup_config == StartupConfig(context="dev", namespace="default")
-
-        app._command_context("prod")
-        await pilot.pause()
-        assert app.resolved_startup_config == StartupConfig(context="prod", namespace="payments")
-
-        app.state.remember_namespace("dev", "payments")
-        app._command_context("dev")
-        await pilot.pause()
-        assert app.resolved_startup_config == StartupConfig(context="dev", namespace="default")
-        assert resolved_inputs[-1] == StartupConfig(context="dev", namespace=None)
-
-
-@pytest.mark.asyncio
-async def test_app_selecting_pod_opens_containers(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api,sidecar",
-                cpu="350m",
-                memory="192Mi",
-            )
-        ]
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        assert pod_name == "api-1"
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        pod_table = app.query_one("#pod-table", DataTable)
-        assert app.current_view is ExplorerView.CONTAINERS
-        assert app.container_pod_name == "api-1"
-        assert pod_panel.border_title == "Containers (api-1)"
-        assert pod_table.row_count == 1
-
-
-@pytest.mark.asyncio
-async def test_app_can_go_back_from_containers_to_pods(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
-        ]
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            ),
-            ContainerSummary(
-                name="sidecar",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/sidecar:1.0.0",
-                cpu="100m",
-                memory="64Mi",
-            ),
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        assert app.current_view is ExplorerView.CONTAINERS
-        app.action_go_back()
-        await pilot.pause()
-        assert app.current_view is ExplorerView.PODS
-
-
-@pytest.mark.asyncio
-async def test_app_can_go_back_from_pods_to_namespaces(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr(
-        "kuno.app.load_context_summaries",
-        lambda: [
-            ContextSummary(
-                name="prod",
-                cluster="prod-cluster",
-                user="prod-user",
-                namespace="payments",
-                current="*",
-            )
-        ],
-    )
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["payments"]
-
-    async def fake_list_namespace_summaries(
-        kube_client: FakeKubeClient, *, current_namespace: str | None
-    ) -> list[NamespaceSummary]:
-        return [NamespaceSummary(name="payments", status="Active", age="1h", current="*")]
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-    monkeypatch.setattr("kuno.app.list_namespace_summaries", fake_list_namespace_summaries)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTEXTS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        assert app.current_view is ExplorerView.PODS
-        app.action_go_back()
-        await pilot.pause()
-        assert app.current_view is ExplorerView.NAMESPACES
-
-
-@pytest.mark.asyncio
-async def test_app_renders_container_info(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=1,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        await pilot.pause()
-        await pilot.pause()
-        await pilot.press("i")
-        await pilot.pause()
-        pod_info = app.query_one("#pod-info", Static)
-        assert (
-            pod_info.content
-            == "container\nname: api\npod: api-1\nready: yes\nstate: Running\nrestarts: 1\nimage: ghcr.io/example/api:1.0.0\ncpu: 250m\nmemory: 128Mi"
-        )
-
-
-@pytest.mark.asyncio
-async def test_app_delete_command_opens_confirmation_for_pod(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("del")
-        await pilot.pause()
-        confirm_title = app.screen.query_one("#confirm-title", Static)
-        assert str(confirm_title.content) == "Delete resource"
-
-
-@pytest.mark.asyncio
-async def test_app_restart_command_opens_confirmation_for_deployment(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return [
-            DeploymentSummary(
-                name="api",
-                ready="1/1",
-                up_to_date=1,
-                available=1,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.DEPLOYMENTS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("restart")
-        await pilot.pause()
-        confirm_title = app.screen.query_one("#confirm-title", Static)
-        assert str(confirm_title.content) == "Restart resource"
-
-
-@pytest.mark.asyncio
-async def test_app_opens_logs_from_selected_pod(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-
-
-@pytest.mark.asyncio
-async def test_app_opens_logs_from_selected_container(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-
-
-@pytest.mark.asyncio
-async def test_logs_screen_filters_lines(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        assert namespace == "payments"
-        assert pod_name == "api-1"
-        assert container_name == "api"
-        assert tail_lines == 500
-        assert since_seconds is None
-        assert timestamps is False
-        return "info ready\nerror failed\ninfo steady"
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-        log_filter = app.screen.query_one("#logs-filter", Input)
-        output = app.screen.query_one("#logs-output", LogView)
-        log_filter.value = "error"
-        await pilot.pause()
-        assert output.line_count == 1
-
-
-@pytest.mark.asyncio
-async def test_logs_screen_starts_selected_at_last_line(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        return "line-1\nline-2\nline-3"
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-        assert app.screen.selected_log_index == 2
-
-
-@pytest.mark.asyncio
-async def test_logs_navigation_turns_off_follow(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        return "line-1\nline-2\nline-3"
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-        assert app.screen.follow_enabled is True
-        await pilot.press("k")
-        await pilot.pause()
-        assert app.screen.follow_enabled is False
-        await pilot.press("k")
-        await pilot.pause()
-        assert app.screen.selected_log_index == 1
-
-
-@pytest.mark.asyncio
-async def test_logs_screen_toggles_timestamps_and_wrap(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    calls: list[bool] = []
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        calls.append(timestamps)
-        return "short line\nvery long line that should wrap when wrapping is enabled in the screen"
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-        app.screen.action_toggle_wrap()
-        app.screen.action_toggle_timestamps()
-        await pilot.pause()
-        assert app.screen.wrap_enabled is True
-        assert app.screen.timestamps_enabled is True
-        logs_output = app.screen.query_one("#logs-output", LogView)
-        assert "Logs —" in str(logs_output.border_title)
-
-
-@pytest.mark.asyncio
-async def test_logs_screen_cycles_modes(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        return '{"level":"info","message":"ready"}'
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-        screen = app.screen
-        assert screen.mode.value == "raw"
-        screen.action_cycle_mode()
-        await pilot.pause()
-        assert screen.mode.value == "structured"
-        screen.action_cycle_mode()
-        await pilot.pause()
-        assert screen.mode.value == "raw"
-
-
-@pytest.mark.asyncio
-async def test_logs_screen_refetches_with_since(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    calls: list[int | None] = []
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        calls.append(since_seconds)
-        return "line-1"
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        since_input = app.screen.query_one("#logs-since", Input)
-        since_input.focus()
-        since_input.value = "5m"
-        await pilot.press("enter")
-        await pilot.pause()
-        assert calls[-1] == 300
-
-
-@pytest.mark.asyncio
-async def test_logs_screen_toggles_line_detail_panel(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        return '{"level":"info","message":"ready"}'
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-        detail_panel = app.screen.query_one("#logs-detail-panel", Vertical)
-        detail_content = app.screen.query_one("#logs-detail-content", Static)
-        assert detail_panel.display is False
-        await pilot.press("d")
-        await pilot.pause()
-        assert detail_panel.display is True
-        assert str(detail_panel.border_title) == "Log Detail (1/1)"
-        assert "INFO ready" in str(detail_content.content)
-
-
-@pytest.mark.asyncio
-async def test_logs_screen_supports_mouse_selection(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        return "line-1\nline-2\nline-3"
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-        output = app.screen.query_one("#logs-output", LogView)
-        await pilot.click(output, offset=(2, 0))
-        await pilot.pause()
-        assert app.screen.selected_log_index == 2
-
-
-@pytest.mark.asyncio
-async def test_logs_copy_copies_highlighted_line(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    async def fake_read_pod_logs(
-        kube_client,
-        namespace: str,
-        pod_name: str,
-        *,
-        container_name: str | None = None,
-        tail_lines: int = 500,
-        since_seconds: int | None = None,
-        timestamps: bool = False,
-    ) -> str:
-        return '{"level":"info","message":"line-1"}\n{"level":"error","message":"line-3"}'
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        return [
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=0,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    copied: list[str] = []
-    monkeypatch.setattr(
-        "kuno.app.KunoApp.copy_to_clipboard", lambda self, text: copied.append(text)
-    )
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.kuno_config.log_mode = "structured"
-    app.current_view = ExplorerView.CONTAINERS
-    app.container_pod_name = "api-1"
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.refresh_current_view()
-        await pilot.pause()
-        app.execute_command("logs")
-        await pilot.pause()
-        assert isinstance(app.screen, LogsScreen)
-        app.screen.action_copy_rendered()
-        await pilot.pause()
-        assert copied == ["ERROR line-3"]
-        copied.clear()
-        app.screen.action_copy_raw()
-        await pilot.pause()
-        assert copied == ['{"level":"error","message":"line-3"}']
-
-
-@pytest.mark.asyncio
-async def test_app_renders_startup_summary(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=2,
-                age="5m",
-                containers="api",
-                cpu="500m",
-                memory="256Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        status_line = app.query_one("#status-line", Static)
-        pod_table = app.query_one("#pod-table", DataTable)
-        info_panel = app.query_one("#info-panel", VerticalScroll)
-        pod_details = app.query_one("#pod-info", Static)
-        assert "prod" in str(status_line.content)
-        assert "payments" in str(status_line.content)
-        assert pod_table.row_count == 1
-        assert info_panel.display is False
-        details = str(pod_details.content)
-        assert "pod/api-1" in details
-        assert "Status\nphase: Running" in details
-        assert "Resources\nCPU" in details
-        assert details.endswith("Containers\n-")
-
-
-@pytest.mark.asyncio
-async def test_app_renders_startup_error(monkeypatch) -> None:
-    def fake_load_startup_targets(_: StartupConfig) -> StartupConfig:
-        raise UnknownContextError("missing")
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test():
-        status_line = app.query_one("#status-line", Static)
-        pod_details = app.query_one("#pod-info", Static)
-        assert "Error:" in str(status_line.content)
-        assert pod_details.content == "pod\n(startup failed)"
-
-
-@pytest.mark.asyncio
-async def test_app_renders_pod_loading_error(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        pod_table = app.query_one("#pod-table", DataTable)
-        pod_details = app.query_one("#pod-info", Static)
-        assert pod_table.row_count == 0
-        assert pod_details.content == "pod\n(error: boom)"
-
-
-@pytest.mark.asyncio
-async def test_app_updates_details_for_highlighted_pod(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=1,
-                age="5m",
-                containers="api",
-                cpu="500m",
-                memory="256Mi",
-            ),
-            PodSummary(
-                name="worker-1",
-                ready="0/1",
-                status="Pending",
-                restarts=0,
-                age="1m",
-                containers="worker,sidecar",
-                cpu="250m",
-                memory="128Mi",
-            ),
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        pod_table = app.query_one("#pod-table", DataTable)
-        info_panel = app.query_one("#info-panel", VerticalScroll)
-        pod_details = app.query_one("#pod-info", Static)
-        await pilot.press("i")
-        await pilot.pause()
-        assert info_panel.display is True
-        pod_table.focus()
-        await pilot.press("down")
-        await pilot.pause()
-        details = str(pod_details.content)
-        assert "pod/worker-1" in details
-        assert "Status\nphase: Pending" in details
-        assert "ready: 0/1" in details
-        assert details.endswith("Containers\n-")
-
-
-@pytest.mark.asyncio
-async def test_app_toggles_info_panel(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        info_panel = app.query_one("#info-panel", VerticalScroll)
-        assert info_panel.display is False
-        await pilot.press("i")
-        await pilot.pause()
-        assert info_panel.display is True
-        await pilot.press("i")
-        await pilot.pause()
-        assert info_panel.display is False
-
-
-@pytest.mark.asyncio
-async def test_app_opens_command_bar(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return []
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        command_area = app.query_one("#command-area", Vertical)
-        command_input = app.query_one("#command-input", Input)
-        suggestions = app.query_one("#command-suggestions", Static)
-        assert command_area.display is False
-        app.action_open_command_bar()
-        await pilot.pause()
-        assert command_area.display is True
-        assert command_input.value == ""
-        assert suggestions.display is True
-
-
-@pytest.mark.asyncio
-async def test_app_closes_command_bar(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return []
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        command_area = app.query_one("#command-area", Vertical)
-        command_input = app.query_one("#command-input", Input)
-        app.action_open_command_bar()
-        await pilot.pause()
-        app.action_close_command_bar()
-        await pilot.pause()
-        assert command_area.display is False
-        assert command_input.value == ""
-
-
-@pytest.mark.asyncio
-async def test_app_updates_command_suggestions(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.load_available_context_names", lambda: ["dev", "prod"])
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["airflow", "billing"]
-
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.action_open_command_bar()
-        await pilot.pause()
-        command_input = app.query_one("#command-input", Input)
-        suggestions = app.query_one("#command-suggestions", Static)
-        command_input.value = "ns "
-        await pilot.pause()
-        suggestion_text = str(suggestions.content)
-        assert "ns airflow" in suggestion_text
-        assert "ns billing" in suggestion_text
-
-
-@pytest.mark.asyncio
-async def test_app_accepts_command_suggestion(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.load_available_context_names", lambda: ["dev", "prod"])
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["airflow", "billing"]
-
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.action_open_command_bar()
-        await pilot.pause()
-        command_input = app.query_one("#command-input", Input)
-        command_input.value = "re"
-        await pilot.pause()
-        await pilot.press("tab")
-        await pilot.pause()
-        assert command_input.value == "refresh"
-
-
-@pytest.mark.asyncio
-async def test_app_submits_selected_command_suggestion_with_enter(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["airflow", "billing"]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.load_available_context_names", lambda: ["dev", "prod"])
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.action_open_command_bar()
-        await pilot.pause()
-        command_input = app.query_one("#command-input", Input)
-        command_input.value = "re"
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        assert app.command_bar_visible is False
-
-
-@pytest.mark.asyncio
-async def test_app_opens_about_screen_from_command(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("about")
-        await pilot.pause()
-        assert isinstance(app.screen, AboutScreen)
-        about_panel = app.screen.query_one("#about-panel", Static)
-        assert "kuno" in str(about_panel.content)
-        await pilot.press("escape")
-        await pilot.pause()
-        assert not isinstance(app.screen, AboutScreen)
-
-
-@pytest.mark.asyncio
-async def test_app_executes_theme_command(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("theme nord")
-        await pilot.pause()
-        assert app.theme == "nord"
-
-
-@pytest.mark.asyncio
-async def test_app_switches_to_deployments_view(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return [
-            DeploymentSummary(
-                name="api",
-                ready="2/3",
-                up_to_date=3,
-                available=2,
-                age="1h",
-                containers="api,sidecar",
-                cpu="750m",
-                memory="384Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("deploy")
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        info_panel = app.query_one("#info-panel", VerticalScroll)
-        pod_table = app.query_one("#pod-table", DataTable)
-        assert app.current_view is ExplorerView.DEPLOYMENTS
-        assert pod_panel.border_title == "Deployments"
-        assert info_panel.border_title == "Deployment Info"
-        assert pod_table.row_count == 1
-
-
-@pytest.mark.asyncio
-async def test_deployment_selection_opens_workload_logs(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1h",
-                cpu="100m",
-                memory="128Mi",
-                containers="api",
-            )
-        ]
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return [
-            DeploymentSummary(
-                name="api",
-                ready="1/1",
-                up_to_date=1,
-                available=1,
-                age="1h",
-                containers="api",
-                cpu="100m",
-                memory="128Mi",
-            )
-        ]
-
-    async def fake_get_pod_workload(
-        kube_client: FakeKubeClient, namespace: str, name: str
-    ) -> tuple[str, str]:
-        assert (namespace, name) == ("payments", "api-1")
-        return "deployment", "api"
-
-    async def fake_list_pods_for_workload(
-        kube_client: FakeKubeClient, namespace: str, kind: str, name: str
-    ) -> list[str]:
-        return ["api-1"]
-
-    async def fake_read_pod_logs(*args, **kwargs) -> str:
-        return "ready"
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.get_pod_workload", fake_get_pod_workload)
-    monkeypatch.setattr("kuno.app.list_pods_for_workload", fake_list_pods_for_workload)
-    monkeypatch.setattr("kuno.app.read_pod_logs", fake_read_pod_logs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        table = app.query_one("#pod-table", DataTable)
-        table.focus()
-        table.move_cursor(row=0)
-        assert app.current_view is ExplorerView.PODS
-        assert table.has_focus
-        assert table.row_count == 1
-        assert isinstance(app._selected_item(), PodSummary)
-        await pilot.pause()
-        app.action_open_deployment_logs()
-        await pilot.pause(0.5)
-        await pilot.pause(0.5)
-        assert isinstance(app.screen, LogsScreen)
-        assert app.screen.logs_source.kind == "deployment"
-        assert app.screen.logs_source.name == "api"
-        assert app.screen.mode is LogMode.RAW
-        await pilot.press("m")
-        await pilot.pause()
-        assert app.screen.mode is LogMode.STRUCTURED
-
-
-@pytest.mark.asyncio
-async def test_app_renders_deployment_details(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return [
-            DeploymentSummary(
-                name="api",
-                ready="2/3",
-                up_to_date=3,
-                available=2,
-                age="1h",
-                containers="api,sidecar",
-                cpu="750m",
-                memory="384Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("deploy")
-        await pilot.pause()
-        await pilot.press("i")
-        await pilot.pause()
-        pod_details = app.query_one("#pod-info", Static)
-        assert (
-            pod_details.content
-            == "deployment\nname: api\nready: 2/3\nup-to-date: 3\navailable: 2\nage: 1h\ncontainers: api,sidecar\ncpu: 750m\nmemory: 384Mi"
-        )
-
-
-@pytest.mark.asyncio
-async def test_app_switches_to_statefulsets_view(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return []
-
-    async def fake_list_statefulsets(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[StatefulSetSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return [
-            StatefulSetSummary(
-                name="postgres",
-                ready="2/3",
-                updated=2,
-                current=3,
-                age="1h",
-                containers="postgres",
-                cpu="500m",
-                memory="1Gi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.list_statefulsets", fake_list_statefulsets)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("sts")
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        info_panel = app.query_one("#info-panel", VerticalScroll)
-        pod_table = app.query_one("#pod-table", DataTable)
-        assert app.current_view is ExplorerView.STATEFULSETS
-        assert pod_panel.border_title == "StatefulSets"
-        assert info_panel.border_title == "StatefulSet Info"
-        assert pod_table.row_count == 1
-
-
-@pytest.mark.asyncio
-async def test_app_renders_statefulset_details(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return []
-
-    async def fake_list_statefulsets(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[StatefulSetSummary]:
-        return [
-            StatefulSetSummary(
-                name="postgres",
-                ready="2/3",
-                updated=2,
-                current=3,
-                age="1h",
-                containers="postgres",
-                cpu="500m",
-                memory="1Gi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.list_statefulsets", fake_list_statefulsets)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("sts")
-        await pilot.pause()
-        await pilot.press("i")
-        await pilot.pause()
-        pod_details = app.query_one("#pod-info", Static)
-        assert (
-            pod_details.content
-            == "statefulset\nname: postgres\nready: 2/3\nupdated: 2\ncurrent: 3\nage: 1h\ncontainers: postgres\ncpu: 500m\nmemory: 1Gi"
-        )
-
-
-@pytest.mark.asyncio
-async def test_app_switches_to_services_view(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return []
-
-    async def fake_list_statefulsets(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[StatefulSetSummary]:
-        return []
-
-    async def fake_list_services(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[ServiceSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return [
-            ServiceSummary(
-                name="api",
-                type="ClusterIP",
-                cluster_ip="10.0.0.1",
-                ports="80/TCP,443/TCP",
-                age="1h",
-                selector="app=api,tier=backend",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.list_statefulsets", fake_list_statefulsets)
-    monkeypatch.setattr("kuno.app.list_services", fake_list_services)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("svc")
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        info_panel = app.query_one("#info-panel", VerticalScroll)
-        pod_table = app.query_one("#pod-table", DataTable)
-        assert app.current_view is ExplorerView.SERVICES
-        assert pod_panel.border_title == "Services"
-        assert info_panel.border_title == "Service Info"
-        assert pod_table.row_count == 1
-
-
-@pytest.mark.asyncio
-async def test_app_renders_service_details(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return []
-
-    async def fake_list_statefulsets(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[StatefulSetSummary]:
-        return []
-
-    async def fake_list_services(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[ServiceSummary]:
-        return [
-            ServiceSummary(
-                name="api",
-                type="ClusterIP",
-                cluster_ip="10.0.0.1",
-                ports="80/TCP,443/TCP",
-                age="1h",
-                selector="app=api,tier=backend",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.list_statefulsets", fake_list_statefulsets)
-    monkeypatch.setattr("kuno.app.list_services", fake_list_services)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("svc")
-        await pilot.pause()
-        await pilot.press("i")
-        await pilot.pause()
-        pod_details = app.query_one("#pod-info", Static)
-        assert (
-            pod_details.content
-            == "service\nname: api\ntype: ClusterIP\ncluster-ip: 10.0.0.1\nports: 80/TCP,443/TCP\nage: 1h\nselector: app=api,tier=backend"
-        )
-
-
-@pytest.mark.asyncio
-async def test_app_switches_to_pvc_view(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return []
-
-    async def fake_list_statefulsets(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[StatefulSetSummary]:
-        return []
-
-    async def fake_list_services(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[ServiceSummary]:
-        return []
-
-    async def fake_list_pvcs(kube_client: FakeKubeClient, namespace: str) -> list[PvcSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return [
-            PvcSummary(
-                name="data-postgres-0",
-                status="Bound",
-                volume="pvc-123",
-                capacity="10Gi",
-                access="ReadWriteOnce",
-                storage_class="fast-ssd",
-                age="1h",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.list_statefulsets", fake_list_statefulsets)
-    monkeypatch.setattr("kuno.app.list_services", fake_list_services)
-    monkeypatch.setattr("kuno.app.list_pvcs", fake_list_pvcs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("pvc")
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        info_panel = app.query_one("#info-panel", VerticalScroll)
-        pod_table = app.query_one("#pod-table", DataTable)
-        assert app.current_view is ExplorerView.PVC
-        assert pod_panel.border_title == "PVC"
-        assert info_panel.border_title == "PVC Info"
-        assert pod_table.row_count == 1
-
-
-@pytest.mark.asyncio
-async def test_app_renders_pvc_details(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return []
-
-    async def fake_list_statefulsets(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[StatefulSetSummary]:
-        return []
-
-    async def fake_list_services(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[ServiceSummary]:
-        return []
-
-    async def fake_list_pvcs(kube_client: FakeKubeClient, namespace: str) -> list[PvcSummary]:
-        return [
-            PvcSummary(
-                name="data-postgres-0",
-                status="Bound",
-                volume="pvc-123",
-                capacity="10Gi",
-                access="ReadWriteOnce",
-                storage_class="fast-ssd",
-                age="1h",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.list_statefulsets", fake_list_statefulsets)
-    monkeypatch.setattr("kuno.app.list_services", fake_list_services)
-    monkeypatch.setattr("kuno.app.list_pvcs", fake_list_pvcs)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("pvc")
-        await pilot.pause()
-        await pilot.press("i")
-        await pilot.pause()
-        pod_details = app.query_one("#pod-info", Static)
-        assert (
-            pod_details.content
-            == "pvc\nname: data-postgres-0\nstatus: Bound\nvolume: pvc-123\ncapacity: 10Gi\naccess: ReadWriteOnce\nstorage-class: fast-ssd\nage: 1h"
-        )
-
-
-@pytest.mark.asyncio
-async def test_app_switches_to_secrets_view(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return []
-
-    async def fake_list_statefulsets(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[StatefulSetSummary]:
-        return []
-
-    async def fake_list_services(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[ServiceSummary]:
-        return []
-
-    async def fake_list_pvcs(kube_client: FakeKubeClient, namespace: str) -> list[PvcSummary]:
-        return []
-
-    async def fake_list_secrets(kube_client: FakeKubeClient, namespace: str) -> list[SecretSummary]:
-        assert kube_client.context == "prod"
-        assert namespace == "payments"
-        return [
-            SecretSummary(
-                name="app-secrets",
-                type="Opaque",
-                data_items=2,
-                immutable="yes",
-                age="1h",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.list_statefulsets", fake_list_statefulsets)
-    monkeypatch.setattr("kuno.app.list_services", fake_list_services)
-    monkeypatch.setattr("kuno.app.list_pvcs", fake_list_pvcs)
-    monkeypatch.setattr("kuno.app.list_secrets", fake_list_secrets)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("secrets")
-        await pilot.pause()
-        pod_panel = app.query_one("#pod-panel", Vertical)
-        info_panel = app.query_one("#info-panel", VerticalScroll)
-        pod_table = app.query_one("#pod-table", DataTable)
-        assert app.current_view is ExplorerView.SECRETS
-        assert pod_panel.border_title == "Secrets"
-        assert info_panel.border_title == "Secret Info"
-        assert pod_table.row_count == 1
-
-
-@pytest.mark.asyncio
-async def test_app_renders_secret_details(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_deployments(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[DeploymentSummary]:
-        return []
-
-    async def fake_list_statefulsets(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[StatefulSetSummary]:
-        return []
-
-    async def fake_list_services(
-        kube_client: FakeKubeClient, namespace: str
-    ) -> list[ServiceSummary]:
-        return []
-
-    async def fake_list_pvcs(kube_client: FakeKubeClient, namespace: str) -> list[PvcSummary]:
-        return []
-
-    async def fake_list_secrets(kube_client: FakeKubeClient, namespace: str) -> list[SecretSummary]:
-        return [
-            SecretSummary(
-                name="app-secrets",
-                type="Opaque",
-                data_items=2,
-                immutable="yes",
-                age="1h",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_deployments", fake_list_deployments)
-    monkeypatch.setattr("kuno.app.list_statefulsets", fake_list_statefulsets)
-    monkeypatch.setattr("kuno.app.list_services", fake_list_services)
-    monkeypatch.setattr("kuno.app.list_pvcs", fake_list_pvcs)
-    monkeypatch.setattr("kuno.app.list_secrets", fake_list_secrets)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("secrets")
-        await pilot.pause()
-        await pilot.press("i")
-        await pilot.pause()
-        pod_details = app.query_one("#pod-info", Static)
-        assert (
-            pod_details.content
-            == "secret\nname: app-secrets\ntype: Opaque\ndata-items: 2\nimmutable: yes\nage: 1h"
-        )
-
-
-@pytest.mark.asyncio
-async def test_app_exposes_clean_system_commands(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["airflow", "billing"]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.load_available_context_names", lambda: ["dev", "prod"])
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        titles = [command.title for command in app.get_system_commands(app.screen)]
-        assert "About" in titles
-        assert "Keys" in titles
-        assert "Config" in titles
-        assert "Events" in titles
-        assert "Use context dev" in titles
-        assert "Use namespace airflow" in titles
-        assert "Contexts" in titles
-        assert "Namespaces" in titles
-        assert "Pods" in titles
-        assert "Refresh pods" in titles
-        assert "Quit" in titles
-        assert all("Maximize" not in title for title in titles)
-
-
-@pytest.mark.asyncio
-async def test_app_scrolls_command_suggestions(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return []
-
-    async def fake_list_namespaces(kube_client: FakeKubeClient) -> list[str]:
-        return ["airflow", "billing", "default", "kube-system", "payments"]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.load_available_context_names", lambda: ["dev", "prod"])
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_namespaces", fake_list_namespaces)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.action_open_command_bar()
-        await pilot.pause()
-        command_input = app.query_one("#command-input", Input)
-        suggestions = app.query_one("#command-suggestions", Static)
-        command_input.value = "ns "
-        await pilot.pause()
-        await pilot.press("down", "down", "down", "down", "down")
-        await pilot.pause()
-        suggestion_text = str(suggestions.content)
-        assert "ns payments" in suggestion_text
-        assert "> ns payments" in suggestion_text
-
-
-@pytest.mark.asyncio
-async def test_app_executes_namespace_command(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name=f"{namespace}-api",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            )
-        ]
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command(":ns billing")
-        await pilot.pause()
-        status_line = app.query_one("#status-line", Static)
-        assert "billing" in str(status_line.content)
-
-
-@pytest.mark.asyncio
-async def test_containers_view_logs_selects_correct_container(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.load_available_context_names", lambda: ["prod"])
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api,sidecar",
-                cpu="500m",
-                memory="256Mi",
-            ),
-            PodSummary(
-                name="api-2",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="worker",
-                cpu="100m",
-                memory="64Mi",
-            ),
-        ]
-
-    async def fake_list_pod_containers(
-        kube_client: FakeKubeClient, namespace: str, pod_name: str
-    ) -> list[ContainerSummary]:
-        if pod_name == "api-1":
-            return [
-                ContainerSummary(
-                    name="api",
-                    pod="api-1",
-                    ready="yes",
-                    state="Running",
-                    restarts=0,
-                    image="api:v1",
-                    cpu="250m",
-                    memory="128Mi",
-                ),
-                ContainerSummary(
-                    name="sidecar",
-                    pod="api-1",
-                    ready="yes",
-                    state="Running",
-                    restarts=1,
-                    image="envoy:v1",
-                    cpu="100m",
-                    memory="64Mi",
-                ),
+        self.clients.append(client)
+        return client
+
+    def _namespace_routes(self, namespace: str) -> dict[str, _JsonRoute]:
+        core = f"/api/v1/namespaces/{namespace}"
+        apps = f"/apis/apps/v1/namespaces/{namespace}"
+        pods, deployments = f"{core}/pods", f"{apps}/deployments"
+        statefulsets = f"{apps}/statefulsets"
+        routes: dict[str, _JsonRoute] = {
+            pods: self.pods_error
+            if self.pods_error is not None
+            else _items(self.pods, self.resource_version),
+            f"/apis/metrics.k8s.io/v1beta1/namespaces/{namespace}/pods": self._metrics(),
+            f"{core}/events": _items(self.events),
+            deployments: _items(self.deployments),
+            statefulsets: _items(self.statefulsets),
+            f"{core}/persistentvolumeclaims": _items(self.pvcs),
+        }
+        routes.update({f"{pods}/{_name_of(raw)}": raw for raw in self.pods})
+        routes.update({f"{deployments}/{_name_of(raw)}": raw for raw in self.deployments})
+        routes.update({f"{statefulsets}/{_name_of(raw)}": raw for raw in self.statefulsets})
+        routes.update({f"{apps}/replicasets/{name}": raw for name, raw in self.replicasets.items()})
+        return routes
+
+    def _metrics(self) -> dict[str, object]:
+        return _items(
+            [
+                {
+                    "metadata": {"name": name},
+                    "containers": [{"name": "app", "usage": {"cpu": "50m", "memory": "64Mi"}}],
+                }
+                for name in self.usage_pods
             ]
-        return []
+        )
 
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-    monkeypatch.setattr("kuno.app.list_pod_containers", fake_list_pod_containers)
 
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
+class _Mounted(NamedTuple):
+    """A running app plus everything a test needs to drive it."""
 
+    app: KunoApp
+    pilot: Pilot[None]
+    cluster: _Cluster
+    notifications: list[_Notify]
+
+    @property
+    def explorer(self) -> ExplorerScreen:
+        """The explorer screen, which stays mounted under every viewer."""
+        for screen in reversed(self.app.screen_stack):
+            if isinstance(screen, ExplorerScreen):
+                return screen
+        raise AssertionError("the explorer screen is not mounted")
+
+    @property
+    def table(self) -> ExplorerTable:
+        """The explorer's table."""
+        return self.explorer.query_one("#pod-table", ExplorerTable)
+
+    def names(self) -> list[str]:
+        """The name cell of every table row, in display order."""
+        table = self.table
+        return [_cell_text(table.get_cell_at(Coordinate(row, 0))) for row in range(table.row_count)]
+
+    def cell(self, row: int, column: int = 0) -> str | Text:
+        """One raw cell of the explorer table."""
+        return self.table.get_cell_at(Coordinate(row, column))
+
+    def select_row(self, row: int) -> None:
+        """Put the table cursor on ``row`` without spending a key press."""
+        self.table.move_cursor(row=row, animate=False)
+
+
+def _cell_text(value: str | Text) -> str:
+    """The plain text of a table cell."""
+    return value.plain if isinstance(value, Text) else value
+
+
+def _content(widget: Static) -> str:
+    """The text a ``Static`` currently shows."""
+    return str(widget.render())
+
+
+def _gets(cluster: _Cluster, path: str) -> int:
+    """How many JSON GETs hit ``path`` on the last opened client."""
+    return sum(
+        1 for method, called, _ in cluster.client.calls if method == "GET_JSON" and called == path
+    )
+
+
+def _params(cluster: _Cluster, path: str) -> list[Mapping[str, str] | None]:
+    """The query parameters of every JSON GET on ``path``."""
+    return [params for _, called, params in cluster.client.calls if called == path]
+
+
+@asynccontextmanager
+async def _mount_app(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cluster: _Cluster | None = None,
+    *,
+    config: KunoConfig | None = None,
+    show_splash: bool = False,
+) -> AsyncGenerator[_Mounted]:
+    """Mount the app against a fake API, capturing every notification it shows."""
+    fake = _Cluster() if cluster is None else cluster
+    monkeypatch.setattr("kuno.app.KubeClient", fake.build)
+    app = KunoApp(
+        StartupConfig(context="prod", namespace="payments"),
+        KunoConfig(path=tmp_path / "config.toml") if config is None else config,
+        show_splash=show_splash,
+    )
+    notifications: list[_Notify] = []
+
+    def record(
+        message: object,
+        *,
+        severity: str = "information",
+        title: str = "",
+        timeout: float | None = None,
+        markup: bool = True,
+    ) -> None:
+        notifications.append(_Notify(str(message), severity))
+
+    monkeypatch.setattr(app, "notify", record)
     async with app.run_test() as pilot:
-        await pilot.pause()
-        table = app.query_one("#pod-table", DataTable)
+        await pilot.pause(0)
+        yield _Mounted(app, pilot, fake, notifications)
+
+
+async def _settle(turns: int = 8) -> None:
+    """Let the queued workers and messages run; a turn is a loop iteration."""
+    for _ in range(turns):
+        await asyncio.sleep(0)
+
+
+async def test_command_bar_opens_and_escape_closes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("colon")
+        assert m.explorer.command_bar_visible
+        assert m.explorer.query_one("#command-area").display is True
+        assert m.explorer.query_one("#command-input", Input).has_focus
+        await m.pilot.press("escape")
+        assert not m.explorer.command_bar_visible
+        assert m.explorer.query_one("#command-area").display is False
+        assert m.table.has_focus
+
+
+async def test_command_tab_completes_and_keeps_focus(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        field = m.explorer.query_one("#command-input", Input)
+        await m.pilot.press("colon", *"th", "tab")
+        assert field.value == "theme"
+        assert field.cursor_position == len("theme")
+        assert field.has_focus
+        # A colon the user typed survives completion ...
+        await m.pilot.press("escape", "colon")
+        field.value = ":ctx pr"
+        await m.pilot.pause(0)
+        await m.pilot.press("tab")
+        assert field.value == ":ctx prod"
+        assert field.has_focus
+        # ... and an unmatched prefix never moves focus away.
+        await m.pilot.press("escape", "colon")
+        field.value = "zzz"
+        await m.pilot.pause(0)
+        assert m.explorer.command_suggestions == []
+        await m.pilot.press("tab")
+        assert field.value == "zzz"
+        assert field.has_focus
+
+
+async def test_unknown_command_reports_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("colon", "c", "enter")
+        assert m.notifications[-1] == _Notify("Unknown command: c", "error")
+        assert m.explorer.current_view is ExplorerView.PODS
+        assert m.explorer.command_bar_visible
+
+
+async def test_down_then_enter_runs_the_suggestion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("colon")
+        m.explorer.query_one("#command-input", Input).value = "deploy"
+        await m.pilot.pause(0)
+        assert m.explorer.command_suggestions == ["deploy", "deployments"]
+        await m.pilot.press("down", "enter")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.DEPLOYMENTS
+        assert not m.explorer.command_bar_visible
+        assert m.explorer.query_one("#command-input", Input).value == ""
+
+
+async def test_tab_never_focuses_the_info_panel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        m.explorer.action_toggle_info()
+        await _settle()
+        panel = cast("VerticalScroll", m.explorer.query_one("#info-panel"))
+        assert panel.display is True
+        assert panel.can_focus is False
+        assert panel not in m.explorer.focus_chain
+        await m.pilot.press("tab", "tab", "tab", "tab")
+        assert m.app.focused is not panel
+        assert m.table.has_focus
+
+
+async def test_viewers_own_their_bindings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("y")
+        await _settle()
+        assert isinstance(m.app.screen, ManifestScreen)
+        listed = _gets(m.cluster, PODS)
+        await m.pilot.press("r", "N", "ctrl+d")
+        await _settle()
+        assert _gets(m.cluster, PODS) == listed
+        assert m.explorer.current_view is ExplorerView.PODS
+        m.app.pop_screen()
+        await _settle()
+        await m.pilot.press("l")
+        await _settle()
+        assert isinstance(m.app.screen, LogsScreen)
+        log_gets = sum(1 for method, *_ in m.cluster.client.calls if method == "GET_TEXT")
+        await m.pilot.press("r", "N", "ctrl+d")
+        await _settle()
+        assert (
+            sum(1 for method, *_ in m.cluster.client.calls if method == "GET_TEXT") == log_gets + 1
+        )
+        assert _gets(m.cluster, PODS) == listed
+        assert m.cluster.client.deletes == []
+        assert m.explorer.current_view is ExplorerView.PODS
+
+
+async def test_hidden_namespaces_stay_out_of_the_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = KunoConfig(path=tmp_path / "config.toml", hidden_namespaces=("kube-*", "pay*"))
+    async with _mount_app(monkeypatch, tmp_path, config=config) as m:
+        m.explorer.execute_command(":namespaces")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.NAMESPACES
+        # The glob matches the current namespace, which is never dropped from the list.
+        assert [name.removesuffix(" (hidden)") for name in m.names()] == ["payments", "default"]
+        current = m.explorer._rows_by_key["payments"]
+        assert isinstance(current, NamespaceRow)
+        assert current.current is True
+        await m.pilot.press("h")
+        await _settle()
+        assert m.explorer.show_hidden_namespaces is True
+        assert m.names() == ["kube-system (hidden)", "payments (hidden)", "default"]
+        assert m.notifications[-1] == _Notify("Hidden namespaces shown", "information")
+        cell = m.cell(0)
+        assert isinstance(cell, Text)
+        assert cell.style == "dim"
+
+
+async def test_per_context_override_unhides_namespaces(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = KunoConfig(
+        path=tmp_path / "config.toml",
+        hidden_namespaces=("kube-*",),
+        hidden_namespaces_by_context={"prod": ()},
+    )
+    async with _mount_app(monkeypatch, tmp_path, config=config) as m:
+        m.explorer.execute_command(":namespaces")
+        await _settle()
+        assert m.names() == ["kube-system", "payments", "default"]
+
+
+async def test_navigation_flow_through_containers_and_logs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("enter")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.CONTAINERS
+        assert m.explorer.container_pod_name == "api-0"
+        assert m.names() == ["app", "sidecar"]
+        assert m.explorer.query_one("#pod-panel").border_title == "Containers (api-0)"
+        await m.pilot.press("enter")
+        await _settle()
+        container_logs = m.app.screen
+        assert isinstance(container_logs, LogsScreen)
+        assert container_logs.logs_source == PodSource(
+            pod_name="api-0", container_name="app", all_containers=("app", "sidecar")
+        )
+        await m.pilot.press("backspace")
+        await _settle()
+        assert isinstance(m.app.screen, ExplorerScreen)
+        assert m.explorer.current_view is ExplorerView.CONTAINERS
+        await m.pilot.press("backspace")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.PODS
+        assert m.explorer._history == []
+        assert m.names()[0] == "api-0"
+        m.select_row(1)
+        await m.pilot.press("enter")
+        await _settle()
+        single_logs = m.app.screen
+        assert isinstance(single_logs, LogsScreen)
+        assert single_logs.logs_source == PodSource(
+            pod_name="solo-0", container_name="solo", all_containers=("solo",)
+        )
+        m.app.pop_screen()
+        await _settle()
+        m.explorer.execute_command(":back")
+        assert m.notifications[-1] == _Notify("Already at the first view", "warning")
+
+
+async def test_ctrl_l_resolves_the_pod_workload(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        for row, name, target in ((0, "api", "deployment/api"), (2, "db", "statefulset/db")):
+            m.select_row(row)
+            await m.pilot.press("ctrl+l")
+            await _settle()
+            screen = m.app.screen
+            assert isinstance(screen, LogsScreen)
+            assert isinstance(screen.logs_source, WorkloadSource)
+            assert screen.logs_source.name == name
+            view = screen.query_one("#logs-output", LogView)
+            assert view.border_title == f"Logs — {target}"
+            m.app.pop_screen()
+            await _settle()
+        assert any(params and "labelSelector" in params for params in _params(m.cluster, PODS))
+
+
+async def test_ns_command_and_context_switching(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        m.explorer.execute_command(":ns")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.NAMESPACES
+        assert m.explorer.query_one("#pod-panel").border_title == "Namespaces"
+        m.app.available_namespaces = ["stale"]
+        await m.pilot.press("C")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.CONTEXTS
+        assert m.names() == ["prod", "staging"]
+        m.select_row(1)
+        await m.pilot.press("enter")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.PODS
+        assert m.app.resolved_startup_config == StartupConfig(
+            context="staging", namespace="default"
+        )
+        assert m.app.state.namespace_for("staging") is None
+        assert "stale" not in m.app.available_namespaces
+        m.explorer.execute_command(":ctx nonexistent")
+        await _settle()
+        assert m.notifications[-1] == _Notify("pods: Unknown context: nonexistent", "error")
+        assert m.explorer.current_view is ExplorerView.PODS
+
+
+async def test_confirm_dialogs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        for key in ("escape", "n"):
+            await m.pilot.press("ctrl+d", key)
+            await _settle()
+            assert not isinstance(m.app.screen, ConfirmActionScreen)
+            assert m.cluster.client.deletes == []
+            assert _gets(m.cluster, PODS) == 1
+        await m.pilot.press("ctrl+d")
+        await _settle()
+        assert isinstance(m.app.screen, ConfirmActionScreen)
+        await m.pilot.press("y")
+        await _settle()
+        assert m.cluster.client.deletes == [_pod_path("api-0")]
+        assert m.notifications[-1] == _Notify("Deleted pod/api-0", "information")
+        assert _gets(m.cluster, PODS) == 2
+
+
+async def test_confirm_yes_restarts_the_deployment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        m.explorer.execute_command(":deployments")
+        await _settle()
+        await m.pilot.press("ctrl+r")
+        await _settle()
+        assert isinstance(m.app.screen, ConfirmActionScreen)
+        await m.pilot.press("y")
+        await _settle()
+        assert len(m.cluster.client.patches) == 1
+        path, body, content_type = m.cluster.client.patches[0]
+        assert path == f"{DEPLOYMENTS}/api"
+        assert content_type == _STRATEGIC_MERGE
+        assert "spec" in body
+        assert m.notifications[-1] == _Notify("Restarted deployment/api", "information")
+
+
+async def test_clear_failed_deletes_the_failed_pods(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("ctrl+x")
+        await _settle()
+        assert isinstance(m.app.screen, ConfirmActionScreen)
+        await m.pilot.press("y")
+        await _settle()
+        assert m.cluster.client.deletes == [_pod_path("failed-0")]
+        assert m.notifications[-1] == _Notify("Deleted 1 failed pods", "information")
+
+
+async def test_theme_commands(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        m.explorer.execute_command(":theme nord")
+        await _settle()
+        assert m.app.theme == "nord"
+        assert m.app.kuno_config.theme == "nord"
+        assert 'theme = "nord"' in m.app.kuno_config.path.read_text(encoding="utf-8")
+        m.explorer.execute_command(":theme nonexistent")
+        await _settle()
+        assert m.app.theme == "nord"
+        assert m.notifications[-1] == _Notify("Unknown theme: nonexistent", "error")
+        m.explorer.execute_command(":theme")
+        await _settle()
+        assert m.app.theme == "system"
+        assert m.app.kuno_config.theme == "system"
+
+
+async def test_config_screen_previews_saves_and_restores(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    writes: list[KunoConfig] = []
+    monkeypatch.setattr("kuno.app.save_config", writes.append)
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        for key in ("escape", "s", "ctrl+s"):
+            m.explorer.execute_command(":config")
+            await _settle()
+            screen = m.app.screen
+            assert isinstance(screen, ConfigScreen)
+            cast("Select[str]", screen.query_one("#config-theme")).value = "nord"
+            await m.pilot.pause(0)
+            await _settle()
+            assert m.app.theme == "nord"
+            await m.pilot.press(key)
+            await _settle()
+            assert not isinstance(m.app.screen, ConfigScreen)
+            if key == "escape":
+                assert m.app.theme == "system"
+                assert writes == []
+                continue
+            assert writes
+            assert writes[-1].theme == "nord"
+        assert len(writes) == 2
+
+
+async def test_splash_dismisses_when_ready_before_mount(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        splash = SplashScreen("LOGO")
+        splash.mark_ready()
+        m.app.push_screen(splash)
+        await _settle()
+        assert splash not in m.app.screen_stack
+
+
+async def test_splash_dismisses_when_the_first_listing_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cluster = _Cluster()
+    cluster.pods_error = KubeApiError("cluster unreachable", status=500)
+    async with _mount_app(monkeypatch, tmp_path, cluster, show_splash=True) as m:
+        await _settle()
+        assert not any(isinstance(screen, SplashScreen) for screen in m.app.screen_stack)
+        assert m.notifications[-1] == _Notify("pods: cluster unreachable", "error")
+
+
+async def test_describe_output_is_searchable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("d")
+        await _settle()
+        screen = m.app.screen
+        assert isinstance(screen, DescribeScreen)
+        assert _gets(m.cluster, DESCRIBE_POD) == 0
+        assert _params(m.cluster, EVENTS) == [
+            {"fieldSelector": "involvedObject.name=api-0,involvedObject.kind=Pod"}
+        ]
+        assert screen.query_one("#describe-events-panel").display is True
+        assert "Scheduled" in _content(screen.query_one("#describe-events", Static))
+        screen.query_one(".search-input", Input).value = "containers"
+        await _settle()
+        assert _content(screen.query_one(".match-status", Static)) == "1/1"
+
+
+async def test_manifest_jump_key_and_theme_palette(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("y")
+        await _settle()
+        screen = m.app.screen
+        assert isinstance(screen, ManifestScreen)
+        assert screen._theme == "ansi_dark"
+        original = screen._syntax
+        await m.pilot.press("bracketright")
+        assert screen._key_cursor == 0
+        assert screen._highlight == 0
+        m.app.theme = "textual-light"
+        await _settle()
+        assert screen._theme == "ansi_light"
+        assert screen._syntax is not original
+
+
+async def test_events_follow_the_selected_object(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("ctrl+e")
+        await _settle()
+        screen = m.app.screen
+        assert isinstance(screen, EventsScreen)
+        table = cast("DataTable[str | Text]", screen.query_one("#events-table"))
         assert table.row_count == 2
-
-        table.move_cursor(row=0)
-        app._open_selected_pod(0)
-        await pilot.pause()
-        await pilot.pause()
-
-        assert app.current_view is ExplorerView.CONTAINERS
-        assert app.containers[0].name == "api"
-        assert app.containers[1].name == "sidecar"
-
-        table = app.query_one("#pod-table", DataTable)
-        table.move_cursor(row=1)
-
-        source = app._selected_logs_source()
-        assert source is not None
-        assert isinstance(source, PodSource)
-        assert source.pod_name == "api-1"
-        assert source.container_name == "sidecar"
+        assert _params(m.cluster, EVENTS) == [
+            {"fieldSelector": "involvedObject.name=api-0,involvedObject.kind=Pod"}
+        ]
+        detail = screen.query_one("#events-detail-content", Static)
+        assert "Scheduled" in _content(detail)
+        search = screen.query_one(".search-input", Input)
+        search.value = "zzzz"
+        await _settle()
+        assert _content(detail) == "(no event selected)"
+        search.value = ""
+        await _settle()
+        assert "Scheduled" in _content(detail)
 
 
-@pytest.mark.asyncio
-async def test_refresh_preserves_selected_pod_by_key(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
-
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
-    monkeypatch.setattr("kuno.app.load_available_context_names", lambda: ["prod"])
-
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
-
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="zebra",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            ),
-            PodSummary(
-                name="alpha",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            ),
-            PodSummary(
-                name="middle",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
-            ),
+async def test_events_for_a_pvc_use_the_real_kind(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        m.explorer.execute_command(":pvc")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.PVC
+        await m.pilot.press("ctrl+e")
+        await _settle()
+        assert isinstance(m.app.screen, EventsScreen)
+        assert _params(m.cluster, EVENTS) == [
+            {
+                "fieldSelector": (
+                    "involvedObject.name=data-0,involvedObject.kind=PersistentVolumeClaim"
+                )
+            }
         ]
 
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
 
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
+async def test_events_fall_back_to_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        for command in (":contexts", ":namespaces"):
+            m.explorer.execute_command(command)
+            await _settle()
+            await m.pilot.press("ctrl+e")
+            await _settle()
+            screen = m.app.screen
+            assert isinstance(screen, EventsScreen)
+            table = cast("DataTable[str | Text]", screen.query_one("#events-table"))
+            assert table.border_title == "Events — namespace/payments"
+            m.app.pop_screen()
+            await _settle()
+        assert _params(m.cluster, EVENTS) == [None, None]
 
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        table = app.query_one("#pod-table", DataTable)
-        table.move_cursor(row=0)
-        assert app._selected_resource_name() == "zebra"
 
-        app._sort_column = "name"
-        app._sort_reverse = False
-        await app._do_refresh_current_view()
+async def test_logs_rendering_copy_selection_and_since(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cluster = _Cluster()
+    raw_line = '{"level":"info","msg":"hello"}'
+    cluster.log_lines = ["alpha", "beta", raw_line]
+    async with _mount_app(monkeypatch, tmp_path, cluster) as m:
+        copied: list[str] = []
+        monkeypatch.setattr(m.app, "copy_to_clipboard", copied.append)
+        await m.pilot.press("l")
+        await _settle()
+        screen = m.app.screen
+        assert isinstance(screen, LogsScreen)
+        view = screen.query_one("#logs-output", LogView)
+        streamed = [params for _, params in m.cluster.client.stream_calls]
+        assert streamed
+        assert all(params is not None and params["tailLines"] == "0" for params in streamed)
+        await m.pilot.press("m", "y", "ctrl+c")
+        await _settle()
+        assert screen.mode is LogMode.STRUCTURED
+        assert m.app.kuno_config.log_mode is LogMode.STRUCTURED
+        assert "STRUCTURED" in _content(screen.query_one("#status-line", Static))
+        assert copied == ["INFO hello", raw_line]
+        # Click the first visible line straight on its screen cell.
+        top = view.scroll_offset.y
+        await m.pilot.click(offset=(view.content_region.x + 1, view.content_region.y))
+        await _settle()
+        assert screen.selected_visible_index == top
+        assert view.scroll_offset.y == top
+        assert screen.follow_enabled is False
+        await m.pilot.press("s")
+        assert screen.query_one("#logs-since", Input).has_focus
+        await m.pilot.press(*"bad", "enter")
+        await _settle()
+        store = view.store
+        assert store.total_count == 1
+        assert store.visible_item(0)[1].raw.startswith("error: Invalid since duration")
+        # The client that served the screen is pooled, not closed on navigation.
+        assert m.cluster.client.closed is False
+    assert m.cluster.client.closed is True
 
-        assert table.cursor_row == 2
-        assert app._selected_resource_name() == "zebra"
+
+async def test_watch_updates_rows_and_stops_on_view_change(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cluster = _Cluster()
+    cluster.resource_version = "9"
+    cluster.watch = [
+        WatchEvent("ADDED", raw_pod("new-0")),
+        WatchEvent(
+            "MODIFIED",
+            raw_pod(
+                "api-0",
+                containers=("app", "sidecar"),
+                owners=(("ReplicaSet", "api-rs"),),
+                restarts=7,
+            ),
+        ),
+        WatchEvent("DELETED", raw_pod("solo-0")),
+    ]
+    async with _mount_app(monkeypatch, tmp_path, cluster) as m:
+        await _settle()
+        updated = m.explorer._rows_by_key["api-0"]
+        assert isinstance(updated, PodRow)
+        assert updated.restarts == 7
+        assert updated.cpu_use_m == 50
+        assert updated.mem_use_b == 64 * 1024 * 1024
+        assert "new-0" in m.explorer._rows_by_key
+        assert "solo-0" not in m.explorer._rows_by_key
+        m.explorer._flush_rows()
+        assert "new-0" in m.names()
+        assert "solo-0" not in m.names()
+        assert m.explorer._poll_timer is not None
+        watches = len(m.cluster.client.watch_calls)
+        await m.pilot.press("C")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.CONTEXTS
+        assert m.explorer._poll_timer is None
+        assert len(m.cluster.client.watch_calls) == watches
 
 
-@pytest.mark.asyncio
-async def test_confirm_dialog_arrow_keys_move_focus(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
+async def test_watch_error_relists(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cluster = _Cluster()
+    cluster.resource_version = "9"
+    cluster.watch = [WatchEvent("ERROR", {})]
+    async with _mount_app(monkeypatch, tmp_path, cluster) as m:
+        await _settle(turns=16)
+        # The first listing is re-run as soon as the watch reports the error.
+        assert _gets(m.cluster, PODS) >= 2
+        m.cluster.client.watch_events[PODS] = []
+        await _settle()
 
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
 
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
+async def test_failed_delete_and_clear_errors_preserve_clean_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cluster = _Cluster()
+    async with _mount_app(monkeypatch, tmp_path, cluster) as m:
+        m.cluster.client.delete_errors[_pod_path("api-0")] = KubeApiError("Forbidden", status=403)
+        await m.pilot.press("ctrl+d", "y")
+        await _settle()
+        assert "api-0" not in m.explorer._pending
+        assert "api-0" in m.names()
+        assert m.notifications[-1] == _Notify("Forbidden", "error")
 
-        async def __aenter__(self):
-            return self
+        m.explorer.execute_command(":deployments")
+        await _settle()
+        m.cluster.client.json_routes[PODS] = KubeApiError("pods list denied", status=403)
+        m.explorer.execute_command(":clear-failed")
+        await _settle()
+        assert m.notifications[-1] == _Notify("pods list denied", "error")
 
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
 
-    async def fake_list_pods(kube_client: FakeKubeClient, namespace: str) -> list[PodSummary]:
-        return [
-            PodSummary(
-                name="api-1",
-                ready="1/1",
-                status="Running",
-                restarts=0,
-                age="1m",
-                containers="api",
-                cpu="100m",
-                memory="64Mi",
+async def test_watch_flush_preserves_pod_container_details_in_info_panel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cluster = _Cluster()
+    async with _mount_app(monkeypatch, tmp_path, cluster) as m:
+        m.explorer.action_toggle_info()
+        await _settle()
+        before = _content(m.explorer.query_one("#pod-info", Static))
+        assert "containers" in before
+        assert "sidecar" in before
+
+        m.explorer._apply_watch(
+            WatchEvent(
+                "MODIFIED",
+                raw_pod(
+                    "api-0",
+                    containers=("app", "sidecar"),
+                    owners=(("ReplicaSet", "api-rs"),),
+                    restarts=9,
+                ),
             )
+        )
+        m.explorer._flush_rows()
+        after = _content(m.explorer.query_one("#pod-info", Static))
+        assert "containers" in after
+        assert "sidecar" in after
+        assert "restarts" in after
+        assert "9" in after
+
+
+async def test_logs_keyboard_navigation_and_wheel_pause(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cluster = _Cluster()
+    cluster.log_lines = [f"line-{i:02d}-" + ("x" * 100) for i in range(40)]
+    async with _mount_app(monkeypatch, tmp_path, cluster) as m:
+        await m.pilot.press("l")
+        await _settle()
+        screen = m.app.screen
+        assert isinstance(screen, LogsScreen)
+        view = screen.query_one("#logs-output", LogView)
+        assert screen.follow_enabled is True
+        assert view.selected_seq is None
+        assert screen.selected_visible_index == 39
+        await m.pilot.pause()
+        assert view.max_scroll_y > 0
+        assert view.scroll_offset.y == view.max_scroll_y
+
+        await m.pilot.press("up")
+        await _settle()
+        assert screen.follow_enabled is False
+        assert screen.selected_visible_index == 38
+        assert view.selected_seq is not None
+        assert "[RAW]" in _content(screen.query_one("#status-line", Static))
+        row_38 = view.row_for_seq(view.selected_seq)
+        assert row_38 is not None
+        selected_strip = view.render_line(row_38 - view.scroll_offset.y)
+        assert any(seg.style is not None and seg.style.reverse for seg in selected_strip)
+
+        await m.pilot.press("down")
+        assert screen.selected_visible_index == 39
+        await m.pilot.press("home")
+        assert screen.selected_visible_index == 0
+        assert view.scroll_offset.y == 0
+
+        await m.pilot.press("t")
+        await m.pilot.pause()
+        await _settle()
+        assert screen.follow_enabled is False
+        assert screen.selected_visible_index == 0
+        assert view.selected_seq is not None
+        assert view.scroll_offset.y == 0
+        assert "TS|" in _content(screen.query_one("#status-line", Static))
+        await m.pilot.press("t")
+        await m.pilot.pause()
+        await _settle()
+
+        await m.pilot.press("pagedown")
+        assert screen.selected_visible_index > 0
+        await m.pilot.press("pageup")
+        assert screen.selected_visible_index == 0
+
+        await m.pilot.press("right", "l")
+        await m.pilot.pause()
+        assert view.scroll_offset.x > 0
+        await m.pilot.press("left", "h")
+        await m.pilot.pause()
+        assert view.scroll_offset.x == 0
+
+        await m.pilot.press("end")
+        assert screen.selected_visible_index == 39
+
+        await m.pilot.press("f")
+        await m.pilot.pause()
+        assert screen.follow_enabled is True
+        assert view.selected_seq is None
+
+        view.post_message(MouseScrollUp(view, 1, 1, 0, -1, 0, False, False, False))
+        await m.pilot.pause()
+        await _settle()
+        assert screen.follow_enabled is False
+
+
+async def test_log_view_selection_preserves_foreground_color(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cluster = _Cluster()
+    cluster.log_lines = ['{"level":"info","msg":"hello world"}']
+    async with _mount_app(monkeypatch, tmp_path, cluster) as m:
+        await m.pilot.press("l")
+        await _settle()
+        screen = m.app.screen
+        assert isinstance(screen, LogsScreen)
+        view = screen.query_one("#logs-output", LogView)
+        screen.selections = {view: Selection(Offset(0, 0), Offset(5, 0))}
+        strip = view.render_line(0)
+        selected_segs = [
+            seg for seg in strip if seg.style is not None and seg.style.bgcolor is not None
         ]
+        assert selected_segs
+        for seg in selected_segs:
+            assert seg.style is not None
+            assert seg.style.color != seg.style.bgcolor
 
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods", fake_list_pods)
-
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.current_view = ExplorerView.PODS
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("del")
-        await pilot.pause()
-
-        confirm_btn = app.screen.query_one("#confirm-yes", Button)
-        assert not confirm_btn.has_focus
-
-        await pilot.press("right")
-        await pilot.pause()
-        assert confirm_btn.has_focus
-
-        await pilot.press("left")
-        await pilot.pause()
-        assert app.screen.query_one("#confirm-no", Button).has_focus
+        screen._select(0)
+        screen.selections = {view: Selection(Offset(0, 0), Offset(5, 0))}
+        selected_strip = view.render_line(0)
+        selected_segs_on_cursor = [
+            seg for seg in selected_strip if seg.style is not None and seg.style.bgcolor is not None
+        ]
+        assert selected_segs_on_cursor
+        for seg in selected_segs_on_cursor:
+            assert seg.style is not None
+            assert not seg.style.reverse
+            assert seg.style.color != seg.style.bgcolor
 
 
-@pytest.mark.asyncio
-async def test_clear_failed_command_opens_confirmation(monkeypatch) -> None:
-    def fake_load_startup_targets(startup_config: StartupConfig) -> StartupConfig:
-        return startup_config
+def _breadcrumb_spans(widget: Static) -> list[tuple[tuple[int, int, int], tuple[int, int, int]]]:
+    rendered = widget.render()
+    assert isinstance(rendered, Content)
+    return [
+        (span.style.foreground.rgb, span.style.background.rgb)
+        for span in rendered.spans
+        if (
+            isinstance(span.style, TextualStyle)
+            and span.style.foreground is not None
+            and span.style.background is not None
+        )
+    ]
 
-    monkeypatch.setattr("kuno.app.load_startup_targets", fake_load_startup_targets)
 
-    class FakeKubeClient:
-        def __init__(self, context: str) -> None:
-            self.context = context
+async def test_breadcrumbs_contrast_and_theme_vars_across_screens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        bgs_by_theme: dict[str, list[tuple[int, int, int]]] = {}
+        for theme_name in ("system", "nord", "catppuccin-latte", "textual-light"):
+            m.app.theme = theme_name
+            await m.pilot.pause()
+            await _settle()
+            spans = _breadcrumb_spans(m.explorer.query_one("#breadcrumb", Static))
+            assert len(spans) == 3
+            bgs_by_theme[theme_name] = [bg for _, bg in spans]
+            for fg, bg in spans:
+                assert bg not in {(128, 0, 0), (128, 0, 128)}
+                assert contrast_ratio(fg, bg) >= 4.0
+        assert bgs_by_theme["nord"] != bgs_by_theme["system"]
 
-        async def __aenter__(self):
-            return self
+        m.app.theme = "nord"
+        await m.pilot.pause()
+        await _settle()
+        for opener, expected_pills in (("d", 2), ("y", 2), ("ctrl+e", 2), ("l", 2)):
+            await m.pilot.press(opener)
+            await m.pilot.pause()
+            await _settle()
+            spans = _breadcrumb_spans(m.app.screen.query_one("#breadcrumb", Static))
+            assert len(spans) == expected_pills
+            for fg, bg in spans:
+                assert bg not in {(128, 0, 0), (128, 0, 128)}
+                assert contrast_ratio(fg, bg) >= 4.0
+            m.app.pop_screen()
+            await _settle()
 
-        async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-            return None
+        m.explorer.execute_command(":config")
+        await m.pilot.pause()
+        await _settle()
+        assert isinstance(m.app.screen, ConfigScreen)
+        cfg_spans = _breadcrumb_spans(m.app.screen.query_one("#breadcrumb", Static))
+        assert len(cfg_spans) == 1
+        assert cfg_spans[0][1] not in {(128, 0, 0), (128, 0, 128)}
+        assert contrast_ratio(*cfg_spans[0]) >= 4.0
+        await m.pilot.press("escape")
+        await _settle()
 
-    async def fake_list_pods_to_clear(kube_client, namespace, *, statuses) -> list[str]:
-        assert statuses == {"Failed"}
-        return ["job-fail-1", "job-fail-2"]
 
-    monkeypatch.setattr("kuno.app.KubeClient", FakeKubeClient)
-    monkeypatch.setattr("kuno.app.list_pods_to_clear", fake_list_pods_to_clear)
+async def test_explorer_caches_raw_yaml_describe_containers_and_swr_tabs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        assert _gets(m.cluster, PODS) == 1
+        m.explorer.action_toggle_info()
+        await m.pilot.press("j")
+        await m.pilot.pause()
+        await _settle()
+        assert "solo" in _content(m.explorer.query_one("#pod-info", Static))
+        assert _gets(m.cluster, _pod_path("solo-0")) == 0
 
-    app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
+        await m.pilot.press("y")
+        await _settle()
+        assert isinstance(m.app.screen, ManifestScreen)
+        assert _gets(m.cluster, _pod_path("solo-0")) == 0
+        await m.pilot.press("r")
+        await _settle()
+        assert _gets(m.cluster, _pod_path("solo-0")) == 1
+        await m.pilot.press("escape")
+        await _settle()
 
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.execute_command("clear-failed")
-        await pilot.pause()
-        confirm_title = app.screen.query_one("#confirm-title", Static)
-        assert str(confirm_title.content) == "Clear pods"
-        confirm_message = app.screen.query_one("#confirm-message", Static)
-        assert "2 failed pods" in str(confirm_message.content)
+        m.select_row(0)
+        await m.pilot.press("enter")
+        await _settle()
+        assert m.explorer.current_view is ExplorerView.CONTAINERS
+        assert m.names() == ["app", "sidecar"]
+        await m.pilot.press("backspace")
+        assert m.explorer.current_view is ExplorerView.PODS
+        assert m.names()[:2] == ["api-0", "solo-0"]
+        await _settle()
+
+        m.explorer.execute_command(":deployments")
+        await _settle()
+        assert m.names() == ["api"]
+        m.explorer.execute_command(":pods")
+        assert m.explorer.current_view is ExplorerView.PODS
+        assert m.names()[:2] == ["api-0", "solo-0"]
+        await _settle()
+
+
+async def test_system_theme_renders_dim_colored_structured_logs_and_completed_pods(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cluster = _Cluster()
+    cluster.pods.append(raw_pod("done-0", phase="Succeeded", ready=False))
+    cluster.log_lines = [
+        (
+            '{"timestamp":"2026-12-14T06:43:30.963000+00:00","level":"INFO",'
+            '"logger":"app.services.campaigns.orchestrator","message":"campaign_selected"}'
+        ),
+        (
+            '{"timestamp":"2026-12-14T06:43:31.245736+00:00","level":"ERROR",'
+            '"logger":"app.dependencies","message":"Failed to decode token"}'
+        ),
+    ]
+    config = KunoConfig(path=tmp_path / "config.toml", log_mode=LogMode.STRUCTURED)
+    async with _mount_app(monkeypatch, tmp_path, cluster, config=config) as m:
+        await m.pilot.pause()
+        await _settle()
+        assert "done-0" in m.names()
+        assert "done-0" in m.app.export_screenshot()
+
+        await m.pilot.press("j", "l")
+        await m.pilot.pause()
+        await _settle()
+        screen = m.app.screen
+        assert isinstance(screen, LogsScreen)
+        view = screen.query_one("#logs-output", LogView)
+
+        await m.pilot.press("slash")
+        await m.pilot.pause()
+        await _settle()
+        assert screen.query_one("#logs-filter", Input).has_focus
+
+        screen._select(0)
+        screen.selections = {view: Selection(Offset(0, 1), Offset(20, 1))}
+        await m.pilot.pause()
+        screenshot = m.app.export_screenshot()
+        assert "orchestrator" in screenshot
+        assert "campaign_select" in view.render_line(0).text
+        assert "Pods" not in screenshot
+
+        await m.pilot.press("escape", "escape")
+        await m.pilot.pause()
+        await _settle()
+        await m.pilot.press("ctrl+d")
+        await m.pilot.pause()
+        await _settle()
+        modal_shot = m.app.export_screenshot()
+        assert "Delete" in modal_shot
+        assert "Pods" in modal_shot
+        await m.pilot.press("escape")

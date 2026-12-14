@@ -1,1148 +1,1067 @@
-from datetime import UTC, datetime
-from types import SimpleNamespace
+"""Tests for Kubernetes resource listing, parsing, actions and rendering."""
+
+from __future__ import annotations
+
+import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from tests.fakes import (
+    FakeKubeClient,
+    raw_deployment,
+    raw_event,
+    raw_namespace,
+    raw_pod,
+    raw_pvc,
+    raw_secret,
+    raw_service,
+    raw_statefulset,
+)
 
+from kuno.k8s.client import KubeApiError
 from kuno.k8s.resources import (
-    container_summaries_from_pod,
-    container_summary,
-    deployment_summary_from_api_item,
-    format_age,
-    format_cpu_requests,
-    format_memory_requests,
-    list_deployments,
-    list_namespace_summaries,
+    RESTART_ANNOTATION,
+    STRATEGIC_MERGE_PATCH,
+    delete_pods,
+    delete_resource,
+    get_pod_workload,
+    get_resource_events,
+    get_resource_yaml,
+    is_namespace_hidden,
+    list_namespace_events,
     list_namespaces,
-    list_pod_containers,
-    list_pods,
-    list_pvcs,
-    list_secrets,
-    list_services,
-    list_statefulsets,
-    namespace_summary_from_api_item,
-    parse_since_duration,
-    pod_ready,
-    pod_restarts,
-    pod_summary_from_api_item,
-    pvc_summary_from_api_item,
+    list_pods_for_workload,
+    list_resources,
+    parse_row,
     read_pod_logs,
-    render_container_details,
-    render_context_details,
-    render_namespace_details,
-    render_pod_details,
-    render_pvc_details,
-    render_secret_details,
-    render_service_details,
-    render_statefulset_details,
-    secret_summary_from_api_item,
-    service_summary_from_api_item,
-    statefulset_summary_from_api_item,
+    render_describe_text,
+    render_event_details,
+    render_row_details,
+    resource_path,
+    resource_spec,
+    restart_resource,
+    rollout_restart_patch,
     stream_pod_logs,
-    truncate_for_table,
 )
 from kuno.models import (
-    ContainerSummary,
-    ContextSummary,
-    DeploymentSummary,
-    NamespaceSummary,
-    PodSummary,
-    PvcSummary,
-    SecretSummary,
-    ServiceSummary,
-    StatefulSetSummary,
+    ContainerRow,
+    DeploymentRow,
+    EventSummary,
+    ExplorerView,
+    NamespaceRow,
+    PodRow,
+    PvcRow,
+    SecretRow,
+    ServiceRow,
+    StatefulSetRow,
+)
+
+_NOW = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+_TLS_KIND = "kubernetes.io/tls"
+_CREATED = "2025-12-31T23:55:00Z"
+_PODS = "/api/v1/namespaces/payments/pods"
+_METRICS = "/apis/metrics.k8s.io/v1beta1/namespaces/payments/pods"
+_EVENTS = "/api/v1/namespaces/payments/events"
+
+
+def _terminated_pod(exit_code: int) -> dict[str, object]:
+    raw = raw_pod(ready=False)
+    raw["status"] = {
+        "phase": "Running",
+        "containerStatuses": [
+            {"name": "app", "ready": False, "state": {"terminated": {"exitCode": exit_code}}}
+        ],
+    }
+    return raw
+
+
+def _init_pod(reason: str) -> dict[str, object]:
+    return raw_pod(
+        init_statuses=[{"name": "init", "ready": False, "state": {"waiting": {"reason": reason}}}]
+    )
+
+
+_POD_STATUS_CASES = (
+    ("CrashLoopBackOff", raw_pod(ready=False, waiting_reason="CrashLoopBackOff")),
+    ("ImagePullBackOff", raw_pod(phase="Pending", ready=False, waiting_reason="ImagePullBackOff")),
+    ("ErrImagePull", raw_pod(phase="Pending", ready=False, waiting_reason="ErrImagePull")),
+    ("Terminating", raw_pod(deletion_timestamp="2025-12-31T23:59:00Z")),
+    ("Pending", raw_pod(phase="Pending", ready=False)),
+    ("Init:PodInitializing", _init_pod("PodInitializing")),
+    (
+        "Init:PodInitializing",
+        raw_pod(
+            phase="Pending",
+            ready=False,
+            waiting_reason="ImagePullBackOff",
+            init_statuses=[
+                {
+                    "name": "init",
+                    "ready": False,
+                    "state": {"waiting": {"reason": "PodInitializing"}},
+                }
+            ],
+        ),
+    ),
+    ("Completed", _terminated_pod(0)),
+    ("Error:137", _terminated_pod(137)),
+)
+
+_COLLECTION_CASES = (
+    (ExplorerView.PODS, _PODS, raw_pod(), PodRow),
+    (ExplorerView.CONTAINERS, _PODS, raw_pod(), ContainerRow),
+    (
+        ExplorerView.DEPLOYMENTS,
+        "/apis/apps/v1/namespaces/payments/deployments",
+        raw_deployment(),
+        DeploymentRow,
+    ),
+    (
+        ExplorerView.STATEFULSETS,
+        "/apis/apps/v1/namespaces/payments/statefulsets",
+        raw_statefulset(),
+        StatefulSetRow,
+    ),
+    (ExplorerView.SERVICES, "/api/v1/namespaces/payments/services", raw_service(), ServiceRow),
+    (
+        ExplorerView.PVC,
+        "/api/v1/namespaces/payments/persistentvolumeclaims",
+        raw_pvc(),
+        PvcRow,
+    ),
+    (ExplorerView.SECRETS, "/api/v1/namespaces/payments/secrets", raw_secret(), SecretRow),
+    (ExplorerView.NAMESPACES, "/api/v1/namespaces", raw_namespace("payments"), NamespaceRow),
+)
+
+_RESOURCE_VIEWS = tuple(view for view, _, _, _ in _COLLECTION_CASES)
+
+_KIND_CASES = (
+    (ExplorerView.PODS, "Pod"),
+    (ExplorerView.CONTAINERS, "Pod"),
+    (ExplorerView.DEPLOYMENTS, "Deployment"),
+    (ExplorerView.STATEFULSETS, "StatefulSet"),
+    (ExplorerView.SERVICES, "Service"),
+    (ExplorerView.PVC, "PersistentVolumeClaim"),
+    (ExplorerView.SECRETS, "Secret"),
+    (ExplorerView.NAMESPACES, "Namespace"),
+)
+
+_DELETE_CASES = (
+    (ExplorerView.PODS, "api-0", "/api/v1/namespaces/payments/pods/api-0"),
+    (ExplorerView.DEPLOYMENTS, "api", "/apis/apps/v1/namespaces/payments/deployments/api"),
+    (ExplorerView.STATEFULSETS, "db", "/apis/apps/v1/namespaces/payments/statefulsets/db"),
+    (ExplorerView.SERVICES, "api-svc", "/api/v1/namespaces/payments/services/api-svc"),
+    (
+        ExplorerView.PVC,
+        "data-0",
+        "/api/v1/namespaces/payments/persistentvolumeclaims/data-0",
+    ),
+    (ExplorerView.SECRETS, "tls-cert", "/api/v1/namespaces/payments/secrets/tls-cert"),
+)
+
+_RESTART_CASES = (
+    (ExplorerView.DEPLOYMENTS, "/apis/apps/v1/namespaces/payments/deployments/api"),
+    (ExplorerView.STATEFULSETS, "/apis/apps/v1/namespaces/payments/statefulsets/db"),
 )
 
 
-def test_pod_summary_from_api_item_reads_operational_fields() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(
-            name="api-1",
-            creation_timestamp=datetime(2024, 1, 1, 11, 55, tzinfo=UTC),
-        ),
-        status=SimpleNamespace(
-            phase="Running",
-            reason=None,
-            container_statuses=[
-                SimpleNamespace(ready=True, restart_count=1),
-                SimpleNamespace(ready=False, restart_count=2),
-            ],
-        ),
-        spec=SimpleNamespace(
-            containers=[
-                SimpleNamespace(
-                    name="api",
-                    resources=SimpleNamespace(requests={"cpu": "250m", "memory": "128Mi"}),
-                ),
-                SimpleNamespace(
-                    name="sidecar",
-                    resources=SimpleNamespace(requests={"cpu": "500m", "memory": "256Mi"}),
-                ),
-            ]
-        ),
-    )
+# --- rows --------------------------------------------------------------------------
 
-    assert pod_summary_from_api_item(
-        item, now=datetime(2026, 4, 2, 12, 0, tzinfo=UTC)
-    ) == PodSummary(
-        name="api-1",
-        ready="1/2",
+
+def test_parse_row_pod() -> None:
+    row = parse_row(ExplorerView.PODS, raw_pod(created=_CREATED), now=_NOW)
+    assert row == PodRow(
+        name="api-0",
+        ready_count=1,
+        total_count=1,
         status="Running",
-        restarts=3,
-        age="822d",
-        containers="api,sidecar",
-        cpu="-/750m",
-        memory="-/384Mi",
-        cpu_requests="750m",
-        memory_requests="384Mi",
-        created="2024-01-01T11:55:00+00:00",
-        container_details=(
-            "api",
-            "  state: Unknown",
-            "  ready: false",
-            "  restarts: 0",
-            "  image: -",
-            "  cpu: - / 250m / -",
-            "  memory: - / 128Mi / -",
-            "sidecar",
-            "  state: Unknown",
-            "  ready: false",
-            "  restarts: 0",
-            "  image: -",
-            "  cpu: - / 500m / -",
-            "  memory: - / 256Mi / -",
-        ),
-    )
-
-
-def test_pod_summary_from_api_item_defaults_phase() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(name="api-1"),
-        status=SimpleNamespace(phase=None),
-    )
-
-    assert pod_summary_from_api_item(item) == PodSummary(
-        name="api-1",
-        ready="0/0",
-        status="Unknown",
         restarts=0,
-        age="-",
-        containers="-",
-        cpu="-",
-        memory="-",
+        age_seconds=300,
+        containers=("app",),
+        cpu_req_m=100,
+        mem_req_b=128 * 1024**2,
+        node="node-a",
+        pod_ip="10.0.0.2",
+        host_ip="192.168.1.2",
+        qos_class="Burstable",
+        priority="0",
+        created=_CREATED,
+        started=_CREATED,
     )
 
 
-def test_pod_status_reports_container_level_states() -> None:
-    def build(container_statuses: list) -> SimpleNamespace:
-        return SimpleNamespace(
-            metadata=SimpleNamespace(name="api-1"),
-            status=SimpleNamespace(
-                phase="Running",
-                container_statuses=container_statuses,
-            ),
-            spec=SimpleNamespace(containers=[]),
-        )
+@pytest.mark.parametrize(("expected", "raw"), _POD_STATUS_CASES)
+def test_parse_row_pod_status(expected: str, raw: dict[str, object]) -> None:
+    row = parse_row(ExplorerView.PODS, raw, now=_NOW)
+    assert isinstance(row, PodRow)
+    assert row.status == expected
 
-    crash_loop = build(
-        [
-            SimpleNamespace(
-                name="api",
-                ready=False,
-                restart_count=5,
-                state=SimpleNamespace(
-                    waiting=SimpleNamespace(reason="CrashLoopBackOff", message="backoff"),
-                    running=None,
-                    terminated=None,
-                ),
-            )
-        ]
+
+def test_parse_row_pod_sums_usage_and_limits() -> None:
+    raw = raw_pod(cpu_lim="1", mem_lim="1Gi", created=_CREATED)
+    row = parse_row(
+        ExplorerView.PODS,
+        raw,
+        now=_NOW,
+        metrics={"app": {"cpu": "37m", "memory": "64Mi"}},
     )
-    assert pod_summary_from_api_item(crash_loop).status == "CrashLoopBackOff"
-
-    image_pull = build(
-        [
-            SimpleNamespace(
-                name="api",
-                ready=False,
-                restart_count=0,
-                state=SimpleNamespace(
-                    waiting=SimpleNamespace(reason="ImagePullBackOff", message="pull"),
-                    running=None,
-                    terminated=None,
-                ),
-            )
-        ]
-    )
-    assert pod_summary_from_api_item(image_pull).status == "ImagePullBackOff"
-
-    oom = build(
-        [
-            SimpleNamespace(
-                name="api",
-                ready=False,
-                restart_count=3,
-                state=SimpleNamespace(
-                    waiting=None,
-                    running=None,
-                    terminated=SimpleNamespace(reason="OOMKilled", exit_code=137),
-                ),
-            )
-        ]
-    )
-    assert pod_summary_from_api_item(oom).status == "OOMKilled"
-
-
-def test_pod_status_reports_init_container_and_terminating() -> None:
-    init_crash = SimpleNamespace(
-        metadata=SimpleNamespace(name="api-1"),
-        status=SimpleNamespace(
-            phase="Pending",
-            init_container_statuses=[
-                SimpleNamespace(
-                    name="init",
-                    ready=False,
-                    state=SimpleNamespace(
-                        waiting=SimpleNamespace(reason="CrashLoopBackOff", message="x"),
-                        running=None,
-                        terminated=None,
-                    ),
-                )
-            ],
-            container_statuses=[],
-        ),
-        spec=SimpleNamespace(containers=[]),
-    )
-    assert pod_summary_from_api_item(init_crash).status == "Init:CrashLoopBackOff"
-
-    terminating = SimpleNamespace(
-        metadata=SimpleNamespace(name="api-1", deletion_timestamp=datetime(2026, 6, 4)),
-        status=SimpleNamespace(phase="Running", container_statuses=[]),
-        spec=SimpleNamespace(containers=[]),
-    )
-    assert pod_summary_from_api_item(terminating).status == "Terminating"
-
-
-def test_pod_summary_includes_usage_requests_and_limits() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(name="api-1"),
-        status=SimpleNamespace(
-            phase="Running",
-            container_statuses=[SimpleNamespace(name="api", ready=True, restart_count=1)],
-        ),
-        spec=SimpleNamespace(
-            node_name="node-1",
-            containers=[
-                SimpleNamespace(
-                    name="api",
-                    image="ghcr.io/acme/api:v1",
-                    resources=SimpleNamespace(
-                        requests={"cpu": "500m", "memory": "256Mi"},
-                        limits={"cpu": "1", "memory": "1Gi"},
-                    ),
-                )
-            ],
-        ),
-    )
-
-    pod = pod_summary_from_api_item(
-        item,
-        metrics={"api": {"cpu": "42000000n", "memory": "128Mi"}},
-    )
-
-    assert pod.cpu == "42m/500m"
-    assert pod.memory == "128Mi/256Mi"
-    assert pod.cpu_usage == "42m"
-    assert pod.cpu_requests == "500m"
-    assert pod.cpu_limits == "1"
-    assert pod.memory_usage == "128Mi"
-    assert pod.memory_requests == "256Mi"
-    assert pod.memory_limits == "1Gi"
-    assert pod.node == "node-1"
-    assert pod.container_details == (
-        "api",
-        "  state: Unknown",
-        "  ready: true",
-        "  restarts: 1",
-        "  image: ghcr.io/acme/api:v1",
-        "  cpu: 42m / 500m / 1",
-        "  memory: 128Mi / 256Mi / 1Gi",
+    assert isinstance(row, PodRow)
+    assert (row.cpu_use_m, row.cpu_req_m, row.cpu_lim_m) == (37, 100, 1000)
+    assert (row.mem_use_b, row.mem_req_b, row.mem_lim_b) == (
+        64 * 1024**2,
+        128 * 1024**2,
+        1024**3,
     )
 
 
-def test_failed_pod_can_show_running_container_state() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(name="job-1"),
-        status=SimpleNamespace(
-            phase="Failed",
-            container_statuses=[
-                SimpleNamespace(
-                    name="base",
-                    ready=False,
-                    restart_count=0,
-                    state=SimpleNamespace(
-                        running=SimpleNamespace(
-                            started_at=datetime(2026, 6, 4, 16, 24, 2, tzinfo=UTC)
-                        ),
-                        waiting=None,
-                        terminated=None,
-                    ),
-                )
-            ],
-        ),
-        spec=SimpleNamespace(containers=[SimpleNamespace(name="base", image="busybox")]),
-    )
+def test_parse_row_pod_reports_owners_and_conditions() -> None:
+    raw = raw_pod(owners=(("ReplicaSet", "api-7f2"),), created=_CREATED)
+    raw["status"] = {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+    row = parse_row(ExplorerView.PODS, raw, now=_NOW)
+    assert isinstance(row, PodRow)
+    assert row.owners == ("replicaset/api-7f2",)
+    assert row.conditions == ("Ready: True",)
 
-    pod = pod_summary_from_api_item(item)
 
-    assert pod.status == "Failed"
-    assert pod.container_details[:4] == (
-        "base",
-        "  state: Running",
-        "  started: 2026-06-04T16:24:02+00:00",
-        "  ready: false",
+def test_parse_row_container() -> None:
+    raw = raw_pod(containers=("app", "sidecar"))
+    row = parse_row(ExplorerView.CONTAINERS, raw, now=_NOW)
+    assert row == ContainerRow(
+        name="app",
+        pod="api-0",
+        ready=True,
+        state="Running",
+        restarts=0,
+        image="nginx:1.27",
+        cpu_req_m=100,
+        mem_req_b=128 * 1024**2,
     )
 
 
-def test_terminated_container_details_include_reason_and_exit_code() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(name="job-1"),
-        status=SimpleNamespace(
-            phase="Failed",
-            container_statuses=[
-                SimpleNamespace(
-                    name="base",
-                    ready=False,
-                    restart_count=0,
-                    state=SimpleNamespace(
-                        running=None,
-                        waiting=None,
-                        terminated=SimpleNamespace(
-                            reason="Error",
-                            exit_code=1,
-                            signal=None,
-                            started_at=datetime(2026, 6, 4, 16, 24, 2, tzinfo=UTC),
-                            finished_at=datetime(2026, 6, 4, 16, 25, 2, tzinfo=UTC),
-                            message="command failed",
-                        ),
-                    ),
-                )
-            ],
-        ),
-        spec=SimpleNamespace(containers=[SimpleNamespace(name="base", image="busybox")]),
-    )
-
-    pod = pod_summary_from_api_item(item)
-
-    assert "  state: Terminated" in pod.container_details
-    assert "  reason: Error" in pod.container_details
-    assert "  exit code: 1" in pod.container_details
-    assert "  finished: 2026-06-04T16:25:02+00:00" in pod.container_details
-    assert "  message: command failed" in pod.container_details
+def test_parse_row_container_in_waiting_state() -> None:
+    raw = raw_pod(ready=False, waiting_reason="ImagePullBackOff")
+    row = parse_row(ExplorerView.CONTAINERS, raw, now=_NOW)
+    assert isinstance(row, ContainerRow)
+    assert row.state == "Waiting"
 
 
-def test_container_summary_formats_names() -> None:
-    assert container_summary([SimpleNamespace(name="api")]) == "api"
-    assert (
-        container_summary([SimpleNamespace(name="api"), SimpleNamespace(name="sidecar")])
-        == "api,sidecar"
-    )
-
-
-def test_truncate_for_table_limits_long_values() -> None:
-    assert truncate_for_table("short", max_length=8) == "short"
-    assert truncate_for_table("very-long-name", max_length=8) == "very-..."
-    assert (
-        container_summary(
-            [
-                SimpleNamespace(name="api"),
-                SimpleNamespace(name="sidecar"),
-                SimpleNamespace(name="metrics"),
-            ]
-        )
-        == "api,+2"
-    )
-
-
-def test_pod_ready_counts_ready_containers() -> None:
-    container_statuses = [
-        SimpleNamespace(ready=True, restart_count=1),
-        SimpleNamespace(ready=False, restart_count=2),
-    ]
-
-    assert pod_ready(container_statuses) == "1/2"
-
-
-def test_pod_restarts_sums_restart_counts() -> None:
-    container_statuses = [
-        SimpleNamespace(ready=True, restart_count=1),
-        SimpleNamespace(ready=False, restart_count=2),
-    ]
-
-    assert pod_restarts(container_statuses) == 3
-
-
-def test_format_age_formats_ranges() -> None:
-    now = datetime(2026, 4, 2, 12, 0, tzinfo=UTC)
-
-    assert format_age(datetime(2026, 4, 2, 11, 59, 30, tzinfo=UTC), now=now) == "30s"
-    assert format_age(datetime(2026, 4, 2, 11, 30, tzinfo=UTC), now=now) == "30m"
-    assert format_age(datetime(2026, 4, 2, 7, 0, tzinfo=UTC), now=now) == "5h"
-    assert format_age(datetime(2026, 3, 30, 12, 0, tzinfo=UTC), now=now) == "3d"
-
-
-def test_format_cpu_requests_sums_container_requests() -> None:
-    containers = [
-        SimpleNamespace(resources=SimpleNamespace(requests={"cpu": "250m"})),
-        SimpleNamespace(resources=SimpleNamespace(requests={"cpu": "500m"})),
-    ]
-
-    assert format_cpu_requests(containers) == "750m"
-
-
-def test_format_memory_requests_sums_container_requests() -> None:
-    containers = [
-        SimpleNamespace(resources=SimpleNamespace(requests={"memory": "128Mi"})),
-        SimpleNamespace(resources=SimpleNamespace(requests={"memory": "256Mi"})),
-    ]
-
-    assert format_memory_requests(containers) == "384Mi"
-
-
-def test_render_pod_details_formats_pod() -> None:
-    assert render_pod_details(
-        PodSummary(
-            name="api-1",
-            ready="1/1",
-            status="Running",
-            restarts=2,
-            age="5m",
-            containers="api,sidecar",
-            cpu="500m",
-            memory="256Mi",
-        )
-    ) == "\n".join(
-        [
-            "pod/api-1",
-            "",
-            "Status",
-            "phase: Running",
-            "ready: 1/1",
-            "restarts: 2",
-            "age: 5m",
-            "node: -",
-            "pod ip: -",
-            "host ip: -",
-            "qos: -",
-            "priority: -",
-            "",
-            "Resources",
-            "CPU     use -    req -    lim -",
-            "Memory  use -    req -    lim -",
-            "",
-            "Conditions",
-            "-",
-            "",
-            "Ownership",
-            "-",
-            "",
-            "Timestamps",
-            "started: -",
-            "created: -",
-            "",
-            "Containers",
-            "-",
-        ]
-    )
-
-
-@pytest.mark.asyncio
-async def test_list_pods_requires_connected_client() -> None:
-    kube_client = SimpleNamespace(core_v1=None)
-
-    with pytest.raises(RuntimeError):
-        await list_pods(kube_client, "payments")
-
-
-@pytest.mark.asyncio
-async def test_list_pods_maps_api_items() -> None:
-    items = [
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="api-1"),
-            status=SimpleNamespace(phase="Running"),
-        ),
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="worker-1"),
-            status=SimpleNamespace(phase="Pending"),
-        ),
-    ]
-
-    class FakeCoreV1:
-        async def list_namespaced_pod(self, namespace: str) -> SimpleNamespace:
-            assert namespace == "payments"
-            return SimpleNamespace(items=items)
-
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
-
-    assert await list_pods(kube_client, "payments") == [
-        PodSummary(
-            name="api-1",
-            ready="0/0",
-            status="Running",
-            restarts=0,
-            age="-",
-            containers="-",
-            cpu="-",
-            memory="-",
-        ),
-        PodSummary(
-            name="worker-1",
-            ready="0/0",
-            status="Pending",
-            restarts=0,
-            age="-",
-            containers="-",
-            cpu="-",
-            memory="-",
-        ),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_list_namespaces_maps_api_items() -> None:
-    items = [
-        SimpleNamespace(metadata=SimpleNamespace(name="billing")),
-        SimpleNamespace(metadata=SimpleNamespace(name="airflow")),
-    ]
-
-    class FakeCoreV1:
-        async def list_namespace(self) -> SimpleNamespace:
-            return SimpleNamespace(items=items)
-
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
-
-    assert await list_namespaces(kube_client) == ["airflow", "billing"]
-
-
-def test_deployment_summary_from_api_item_reads_operational_fields() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(
-            name="api",
-            creation_timestamp=datetime(2026, 4, 2, 11, 0, tzinfo=UTC),
-        ),
-        spec=SimpleNamespace(
-            replicas=3,
-            template=SimpleNamespace(
-                spec=SimpleNamespace(
-                    containers=[
-                        SimpleNamespace(
-                            name="api",
-                            resources=SimpleNamespace(requests={"cpu": "250m", "memory": "128Mi"}),
-                        ),
-                        SimpleNamespace(
-                            name="sidecar",
-                            resources=SimpleNamespace(requests={"cpu": "500m", "memory": "256Mi"}),
-                        ),
-                    ]
-                )
-            ),
-        ),
-        status=SimpleNamespace(ready_replicas=2, updated_replicas=3, available_replicas=2),
-    )
-
-    assert deployment_summary_from_api_item(
-        item, now=datetime(2026, 4, 2, 12, 0, tzinfo=UTC)
-    ) == DeploymentSummary(
+def test_parse_row_deployment() -> None:
+    row = parse_row(ExplorerView.DEPLOYMENTS, raw_deployment(created=_CREATED), now=_NOW)
+    assert row == DeploymentRow(
         name="api",
-        ready="2/3",
-        up_to_date=3,
+        ready_count=2,
+        desired_count=2,
+        up_to_date=2,
         available=2,
-        age="1h",
-        containers="api,sidecar",
-        cpu="750m",
-        memory="384Mi",
+        age_seconds=300,
+        containers=("app",),
+        cpu_req_m=100,
+        mem_req_b=128 * 1024**2,
     )
 
 
-@pytest.mark.asyncio
-async def test_list_deployments_maps_api_items() -> None:
-    items = [
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="api"),
-            spec=SimpleNamespace(
-                replicas=2, template=SimpleNamespace(spec=SimpleNamespace(containers=[]))
-            ),
-            status=SimpleNamespace(ready_replicas=1, updated_replicas=2, available_replicas=1),
-        )
-    ]
-
-    class FakeAppsV1:
-        async def list_namespaced_deployment(self, namespace: str) -> SimpleNamespace:
-            assert namespace == "payments"
-            return SimpleNamespace(items=items)
-
-    kube_client = SimpleNamespace(apps_v1=FakeAppsV1())
-
-    assert await list_deployments(kube_client, "payments") == [
-        DeploymentSummary(
-            name="api",
-            ready="1/2",
-            up_to_date=2,
-            available=1,
-            age="-",
-            containers="-",
-            cpu="-",
-            memory="-",
-        )
-    ]
-
-
-def test_statefulset_summary_from_api_item_reads_operational_fields() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(
-            name="postgres",
-            creation_timestamp=datetime(2026, 4, 2, 11, 0, tzinfo=UTC),
-        ),
-        spec=SimpleNamespace(
-            replicas=3,
-            template=SimpleNamespace(
-                spec=SimpleNamespace(
-                    containers=[
-                        SimpleNamespace(
-                            name="postgres",
-                            resources=SimpleNamespace(requests={"cpu": "500m", "memory": "1Gi"}),
-                        )
-                    ]
-                )
-            ),
-        ),
-        status=SimpleNamespace(ready_replicas=2, updated_replicas=2, current_replicas=3),
-    )
-
-    assert statefulset_summary_from_api_item(
-        item, now=datetime(2026, 4, 2, 12, 0, tzinfo=UTC)
-    ) == StatefulSetSummary(
-        name="postgres",
-        ready="2/3",
-        updated=2,
-        current=3,
-        age="1h",
-        containers="postgres",
-        cpu="500m",
-        memory="1Gi",
+def test_parse_row_statefulset() -> None:
+    row = parse_row(ExplorerView.STATEFULSETS, raw_statefulset(created=_CREATED), now=_NOW)
+    assert row == StatefulSetRow(
+        name="db",
+        ready_count=1,
+        desired_count=1,
+        updated=1,
+        current=1,
+        age_seconds=300,
+        containers=("pg",),
+        cpu_req_m=250,
+        mem_req_b=256 * 1024**2,
     )
 
 
-@pytest.mark.asyncio
-async def test_list_statefulsets_maps_api_items() -> None:
-    items = [
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="postgres"),
-            spec=SimpleNamespace(
-                replicas=2, template=SimpleNamespace(spec=SimpleNamespace(containers=[]))
-            ),
-            status=SimpleNamespace(ready_replicas=1, updated_replicas=2, current_replicas=1),
-        )
-    ]
-
-    class FakeAppsV1:
-        async def list_namespaced_stateful_set(self, namespace: str) -> SimpleNamespace:
-            assert namespace == "payments"
-            return SimpleNamespace(items=items)
-
-    kube_client = SimpleNamespace(apps_v1=FakeAppsV1())
-
-    assert await list_statefulsets(kube_client, "payments") == [
-        StatefulSetSummary(
-            name="postgres",
-            ready="1/2",
-            updated=2,
-            current=1,
-            age="-",
-            containers="-",
-            cpu="-",
-            memory="-",
-        )
-    ]
-
-
-def test_render_statefulset_details_formats_statefulset() -> None:
-    assert (
-        render_statefulset_details(
-            StatefulSetSummary(
-                name="postgres",
-                ready="2/3",
-                updated=2,
-                current=3,
-                age="1h",
-                containers="postgres",
-                cpu="500m",
-                memory="1Gi",
-            )
-        )
-        == "statefulset\nname: postgres\nready: 2/3\nupdated: 2\ncurrent: 3\nage: 1h\ncontainers: postgres\ncpu: 500m\nmemory: 1Gi"
+def test_parse_row_service() -> None:
+    raw = raw_service(
+        name="api-svc",
+        svc_type="NodePort",
+        cluster_ip="10.0.0.9",
+        port=8080,
+        selector={"b": "2", "a": "1"},
+        created=_CREATED,
+    )
+    row = parse_row(ExplorerView.SERVICES, raw, now=_NOW)
+    assert row == ServiceRow(
+        name="api-svc",
+        service_type="NodePort",
+        cluster_ip="10.0.0.9",
+        ports="8080/TCP",
+        age_seconds=300,
+        selector="a=1,b=2",
     )
 
 
-def test_service_summary_from_api_item_reads_operational_fields() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(
-            name="api",
-            creation_timestamp=datetime(2026, 4, 2, 11, 0, tzinfo=UTC),
-        ),
-        spec=SimpleNamespace(
-            type="ClusterIP",
-            cluster_ip="10.0.0.1",
-            ports=[
-                SimpleNamespace(port=80, protocol="TCP"),
-                SimpleNamespace(port=443, protocol="TCP"),
-            ],
-            selector={"app": "api", "tier": "backend"},
-        ),
-    )
-
-    assert service_summary_from_api_item(
-        item, now=datetime(2026, 4, 2, 12, 0, tzinfo=UTC)
-    ) == ServiceSummary(
-        name="api",
-        type="ClusterIP",
-        cluster_ip="10.0.0.1",
-        ports="80/TCP,443/TCP",
-        age="1h",
-        selector="app=api,tier=backend",
-    )
-
-
-@pytest.mark.asyncio
-async def test_list_services_maps_api_items() -> None:
-    items = [
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="api"),
-            spec=SimpleNamespace(type="ClusterIP", cluster_ip="10.0.0.1", ports=[], selector=None),
-        )
-    ]
-
-    class FakeCoreV1:
-        async def list_namespaced_service(self, namespace: str) -> SimpleNamespace:
-            assert namespace == "payments"
-            return SimpleNamespace(items=items)
-
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
-
-    assert await list_services(kube_client, "payments") == [
-        ServiceSummary(
-            name="api",
-            type="ClusterIP",
-            cluster_ip="10.0.0.1",
-            ports="-",
-            age="-",
-            selector="-",
-        )
-    ]
-
-
-def test_render_service_details_formats_service() -> None:
-    assert (
-        render_service_details(
-            ServiceSummary(
-                name="api",
-                type="ClusterIP",
-                cluster_ip="10.0.0.1",
-                ports="80/TCP,443/TCP",
-                age="1h",
-                selector="app=api,tier=backend",
-            )
-        )
-        == "service\nname: api\ntype: ClusterIP\ncluster-ip: 10.0.0.1\nports: 80/TCP,443/TCP\nage: 1h\nselector: app=api,tier=backend"
-    )
-
-
-def test_pvc_summary_from_api_item_reads_operational_fields() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(
-            name="data-postgres-0",
-            creation_timestamp=datetime(2026, 4, 2, 11, 0, tzinfo=UTC),
-        ),
-        spec=SimpleNamespace(
-            volume_name="pvc-123",
-            access_modes=["ReadWriteOnce"],
-            storage_class_name="fast-ssd",
-        ),
-        status=SimpleNamespace(phase="Bound", capacity={"storage": "10Gi"}),
-    )
-
-    assert pvc_summary_from_api_item(
-        item, now=datetime(2026, 4, 2, 12, 0, tzinfo=UTC)
-    ) == PvcSummary(
-        name="data-postgres-0",
+def test_parse_row_pvc() -> None:
+    row = parse_row(ExplorerView.PVC, raw_pvc(created=_CREATED), now=_NOW)
+    assert row == PvcRow(
+        name="data-0",
         status="Bound",
-        volume="pvc-123",
+        volume="pv-1",
         capacity="10Gi",
         access="ReadWriteOnce",
-        storage_class="fast-ssd",
-        age="1h",
+        storage_class="standard",
+        age_seconds=300,
     )
 
 
-@pytest.mark.asyncio
-async def test_list_pvcs_maps_api_items() -> None:
-    items = [
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="data-postgres-0"),
-            spec=SimpleNamespace(
-                volume_name="pvc-123",
-                access_modes=["ReadWriteOnce"],
-                storage_class_name="fast-ssd",
-            ),
-            status=SimpleNamespace(phase="Bound", capacity={"storage": "10Gi"}),
-        )
-    ]
-
-    class FakeCoreV1:
-        async def list_namespaced_persistent_volume_claim(self, namespace: str) -> SimpleNamespace:
-            assert namespace == "payments"
-            return SimpleNamespace(items=items)
-
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
-
-    assert await list_pvcs(kube_client, "payments") == [
-        PvcSummary(
-            name="data-postgres-0",
-            status="Bound",
-            volume="pvc-123",
-            capacity="10Gi",
-            access="ReadWriteOnce",
-            storage_class="fast-ssd",
-            age="-",
-        )
-    ]
-
-
-def test_render_pvc_details_formats_pvc() -> None:
-    assert (
-        render_pvc_details(
-            PvcSummary(
-                name="data-postgres-0",
-                status="Bound",
-                volume="pvc-123",
-                capacity="10Gi",
-                access="ReadWriteOnce",
-                storage_class="fast-ssd",
-                age="1h",
-            )
-        )
-        == "pvc\nname: data-postgres-0\nstatus: Bound\nvolume: pvc-123\ncapacity: 10Gi\naccess: ReadWriteOnce\nstorage-class: fast-ssd\nage: 1h"
-    )
-
-
-def test_secret_summary_from_api_item_reads_operational_fields() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(
-            name="app-secrets",
-            creation_timestamp=datetime(2026, 4, 2, 11, 0, tzinfo=UTC),
-        ),
-        type="Opaque",
-        data={"DATABASE_URL": "...", "API_KEY": "..."},
+def test_parse_row_secret() -> None:
+    raw = raw_secret(
+        kind=_TLS_KIND,
+        data={"tls.crt": "MQ==", "tls.key": "Mg=="},
         immutable=True,
+        created=_CREATED,
     )
-
-    assert secret_summary_from_api_item(
-        item, now=datetime(2026, 4, 2, 12, 0, tzinfo=UTC)
-    ) == SecretSummary(
-        name="app-secrets",
-        type="Opaque",
+    row = parse_row(ExplorerView.SECRETS, raw, now=_NOW)
+    assert row == SecretRow(
+        name="tls-cert",
+        secret_type=_TLS_KIND,
         data_items=2,
-        immutable="yes",
-        age="1h",
+        immutable=True,
+        age_seconds=300,
     )
 
 
-@pytest.mark.asyncio
-async def test_list_secrets_maps_api_items() -> None:
-    items = [
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="app-secrets"),
-            type="Opaque",
-            data={"DATABASE_URL": "..."},
-            immutable=False,
+def test_parse_row_namespace_marks_current_and_hidden() -> None:
+    raw = raw_namespace("kube-system", created=_CREATED)
+    row = parse_row(
+        ExplorerView.NAMESPACES,
+        raw,
+        now=_NOW,
+        current_namespace="kube-system",
+        hidden_patterns=["kube-*"],
+    )
+    assert row == NamespaceRow(
+        name="kube-system",
+        status="Active",
+        age_seconds=300,
+        current=True,
+        hidden=True,
+    )
+
+
+@pytest.mark.parametrize("view", _RESOURCE_VIEWS)
+def test_parse_row_requires_a_name(view: ExplorerView) -> None:
+    assert parse_row(view, {}, now=_NOW) is None
+
+
+@pytest.mark.parametrize("view", [ExplorerView.CONTEXTS])
+def test_parse_row_rejects_non_resource_views(view: ExplorerView) -> None:
+    with pytest.raises(ValueError, match="not Kubernetes resources"):
+        parse_row(view, {}, now=_NOW)
+
+
+# --- listing -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("view", "path", "item", "expected_type"), _COLLECTION_CASES)
+async def test_list_resources_each_api_view(
+    view: ExplorerView, path: str, item: dict[str, object], expected_type: type[object]
+) -> None:
+    client = FakeKubeClient()
+    client.json_routes[path] = {"metadata": {"resourceVersion": "42"}, "items": [item]}
+
+    result = await list_resources(client, view, "payments")
+
+    assert result.resource_version == "42"
+    assert len(result.items) == 1
+    assert isinstance(result.items[0], expected_type)
+
+
+async def test_list_resources_contexts_reads_the_kubeconfig(isolated_env) -> None:
+    client = FakeKubeClient()
+
+    result = await list_resources(client, ExplorerView.CONTEXTS, "payments")
+
+    assert [row.name for row in result.items] == ["prod", "staging"]
+    assert result.resource_version == ""
+    assert client.calls == []
+
+
+async def test_list_resources_pods_fetches_metrics_concurrently() -> None:
+    client = FakeKubeClient()
+    client.json_routes[_PODS] = {"items": [raw_pod()]}
+    client.json_routes[_METRICS] = {
+        "items": [
+            {
+                "metadata": {"name": "api-0"},
+                "containers": [{"name": "app", "usage": {"cpu": "37m", "memory": "64Mi"}}],
+            }
+        ]
+    }
+
+    result = await list_resources(client, ExplorerView.PODS, "payments")
+
+    row = result.items[0]
+    assert isinstance(row, PodRow)
+    assert row.cpu_use_m == 37
+    assert row.mem_use_b == 64 * 1024**2
+    assert [call[1] for call in client.calls] == [_PODS, _METRICS]
+
+
+@pytest.mark.parametrize("status", [403, 404])
+async def test_pod_metrics_negative_cache_stops_retrying(status: int) -> None:
+    client = FakeKubeClient()
+    client.json_routes[_PODS] = {"items": [raw_pod()]}
+    client.json_routes[_METRICS] = KubeApiError("unavailable", status=status, reason="Denied")
+
+    first = await list_resources(client, ExplorerView.PODS, "payments")
+    second = await list_resources(client, ExplorerView.PODS, "payments")
+
+    assert len(first.items) == 1
+    assert len(second.items) == 1
+    remaining = client.metrics_unavailable_until - time.monotonic()
+    assert 55 < remaining <= 60
+    assert sum(1 for call in client.calls if call[1] == _METRICS) == 1
+
+
+async def test_pod_metrics_errors_do_not_arm_the_negative_cache() -> None:
+    client = FakeKubeClient()
+    client.json_routes[_PODS] = {"items": [raw_pod()]}
+    client.json_routes[_METRICS] = KubeApiError("boom", status=500, reason="InternalError")
+
+    await list_resources(client, ExplorerView.PODS, "payments")
+    await list_resources(client, ExplorerView.PODS, "payments")
+
+    assert client.metrics_unavailable_until == 0.0
+    assert sum(1 for call in client.calls if call[1] == _METRICS) == 2
+
+
+async def test_list_resources_skips_malformed_items(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    broken_selector: dict[str, object] = {"kind": "Service"}
+    broken_selector["metadata"] = {"name": "bad"}
+    broken_selector["spec"] = {"selector": {1: "x", "app": "y"}}
+    client = FakeKubeClient()
+    client.json_routes["/api/v1/namespaces/payments/services"] = {
+        "items": [42, {"kind": "Service"}, broken_selector, raw_service("good")],
+    }
+
+    with caplog.at_level("WARNING"):
+        result = await list_resources(client, ExplorerView.SERVICES, "payments")
+
+    assert [row.name for row in result.items] == ["good"]
+    assert "Skipping malformed services bad" in caplog.text
+
+
+async def test_list_resources_hides_globbed_namespaces_but_keeps_current() -> None:
+    client = FakeKubeClient()
+    client.json_routes["/api/v1/namespaces"] = {
+        "items": [
+            raw_namespace("kube-system"),
+            raw_namespace("kube-public"),
+            raw_namespace("payments"),
+        ]
+    }
+
+    result = await list_resources(
+        client,
+        ExplorerView.NAMESPACES,
+        "payments",
+        current_namespace="kube-system",
+        hidden_patterns=["kube-*"],
+    )
+
+    assert [row.name for row in result.items] == ["kube-system", "payments"]
+    current = result.items[0]
+    assert isinstance(current, NamespaceRow)
+    assert current.current is True
+    assert current.hidden is True
+
+
+async def test_list_resources_can_show_hidden_namespaces() -> None:
+    client = FakeKubeClient()
+    client.json_routes["/api/v1/namespaces"] = {
+        "items": [raw_namespace("kube-system"), raw_namespace("payments")],
+    }
+
+    result = await list_resources(
+        client,
+        ExplorerView.NAMESPACES,
+        "payments",
+        hidden_patterns=["kube-*"],
+        show_hidden=True,
+    )
+
+    assert [row.name for row in result.items] == ["kube-system", "payments"]
+
+
+async def test_list_resources_containers_for_one_pod() -> None:
+    client = FakeKubeClient()
+    client.json_routes[f"{_PODS}/api-0"] = raw_pod(containers=("app", "sidecar"))
+
+    result = await list_resources(
+        client, ExplorerView.CONTAINERS, "payments", container_pod_name="api-0"
+    )
+
+    assert [row.name for row in result.items] == ["app", "sidecar"]
+    assert all(isinstance(row, ContainerRow) for row in result.items)
+
+
+async def test_list_resources_containers_for_every_pod() -> None:
+    client = FakeKubeClient()
+    client.json_routes[_PODS] = {
+        "items": [raw_pod(), raw_pod("web", containers=("web",))],
+    }
+
+    result = await list_resources(client, ExplorerView.CONTAINERS, "payments")
+
+    pods = [row.pod for row in result.items if isinstance(row, ContainerRow)]
+    assert pods == ["api-0", "web"]
+
+
+async def test_list_namespaces_keeps_protected_names() -> None:
+    client = FakeKubeClient()
+    client.json_routes["/api/v1/namespaces"] = {
+        "items": [
+            raw_namespace("kube-system"),
+            raw_namespace("kube-public"),
+            raw_namespace("payments"),
+        ]
+    }
+
+    protected = await list_namespaces(client, hidden_patterns=["kube-*"], protected=["kube-system"])
+    hidden = await list_namespaces(client, hidden_patterns=["kube-*"])
+
+    assert protected == ["kube-system", "payments"]
+    assert hidden == ["payments"]
+
+
+async def test_list_namespaces_returns_every_name_by_default() -> None:
+    client = FakeKubeClient()
+    client.json_routes["/api/v1/namespaces"] = {
+        "items": [raw_namespace("b"), raw_namespace("a"), {"metadata": {}}],
+    }
+    assert await list_namespaces(client) == ["a", "b"]
+
+
+# --- events ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("view", "kind"), _KIND_CASES)
+async def test_get_resource_events_uses_the_real_kind(view: ExplorerView, kind: str) -> None:
+    client = FakeKubeClient()
+    client.json_routes[_EVENTS] = {"items": [raw_event()]}
+
+    events = await get_resource_events(client, view, "payments", "obj")
+
+    assert [event.name for event in events] == ["evt-1"]
+    assert client.calls[0] == (
+        "GET_JSON",
+        _EVENTS,
+        {"fieldSelector": f"involvedObject.name=obj,involvedObject.kind={kind}"},
+    )
+
+
+async def test_list_namespace_events_sorts_oldest_first() -> None:
+    now = datetime.now(UTC)
+    recent = (now - timedelta(minutes=1)).isoformat()
+    older = (now - timedelta(minutes=10)).isoformat()
+    client = FakeKubeClient()
+    client.json_routes[_EVENTS] = {
+        "items": [
+            raw_event("b-pod", ts=recent),
+            raw_event("a-pod", ts=older),
+            raw_event("c-pod", ts=older),
+        ]
+    }
+
+    events = await list_namespace_events(client, "payments")
+
+    assert [event.name for event in events] == ["a-pod", "c-pod", "b-pod"]
+    assert client.calls[0] == ("GET_JSON", _EVENTS, None)
+
+
+async def test_list_namespace_events_skips_unusable_items() -> None:
+    client = FakeKubeClient()
+    client.json_routes[_EVENTS] = {
+        "items": [{"reason": "NoMetadata"}, {"metadata": {"name": "kept"}, "reason": "Pulled"}],
+    }
+
+    events = await list_namespace_events(client, "payments")
+
+    assert events == [
+        EventSummary(
+            name="kept",
+            event_type="Normal",
+            reason="Pulled",
+            message="",
+            age_seconds=0,
+            object_kind="",
+            object_name="",
+            count=1,
         )
     ]
 
-    class FakeCoreV1:
-        async def list_namespaced_secret(self, namespace: str) -> SimpleNamespace:
-            assert namespace == "payments"
-            return SimpleNamespace(items=items)
 
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
+# --- manifests and actions ---------------------------------------------------------
 
-    assert await list_secrets(kube_client, "payments") == [
-        SecretSummary(
-            name="app-secrets",
-            type="Opaque",
-            data_items=1,
-            immutable="no",
-            age="-",
-        )
+
+async def test_get_resource_yaml_preserves_key_order() -> None:
+    raw: dict[str, object] = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": "api-0"},
+        "zebra": 1,
+    }
+    client = FakeKubeClient()
+    client.json_routes[f"{_PODS}/api-0"] = raw
+
+    text = await get_resource_yaml(client, ExplorerView.PODS, "payments", "api-0")
+
+    lines = text.splitlines()
+    assert lines[0] == "apiVersion: v1"
+    assert lines[1] == "kind: Pod"
+    assert lines[-1] == "zebra: 1"
+
+
+@pytest.mark.parametrize(("view", "name", "path"), _DELETE_CASES)
+async def test_delete_resource_paths(view: ExplorerView, name: str, path: str) -> None:
+    client = FakeKubeClient()
+    await delete_resource(client, view, "payments", name)
+    assert client.deletes == [path]
+
+
+@pytest.mark.parametrize("view", [ExplorerView.CONTAINERS, ExplorerView.NAMESPACES])
+async def test_delete_resource_rejects_non_deletable_views(view: ExplorerView) -> None:
+    client = FakeKubeClient()
+    with pytest.raises(ValueError, match="Delete is not supported"):
+        await delete_resource(client, view, "payments", "x")
+
+
+def _annotation_stamp(body: dict[str, object]) -> str:
+    spec = body["spec"]
+    assert isinstance(spec, dict)
+    template = spec["template"]
+    assert isinstance(template, dict)
+    metadata = template["metadata"]
+    assert isinstance(metadata, dict)
+    annotations = metadata["annotations"]
+    assert isinstance(annotations, dict)
+    stamp = annotations[RESTART_ANNOTATION]
+    assert isinstance(stamp, str)
+    return stamp
+
+
+def test_rollout_restart_patch_uses_a_fixed_timestamp() -> None:
+    stamp = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+    assert rollout_restart_patch(stamp) == {
+        "spec": {"template": {"metadata": {"annotations": {RESTART_ANNOTATION: stamp.isoformat()}}}}
+    }
+
+
+@pytest.mark.parametrize(("view", "path"), _RESTART_CASES)
+async def test_restart_resource_patches_with_strategic_merge(view: ExplorerView, path: str) -> None:
+    client = FakeKubeClient()
+    await restart_resource(
+        client, view, "payments", "db" if view is ExplorerView.STATEFULSETS else "api"
+    )
+
+    patched_path, body, content_type = client.patches[0]
+    assert patched_path == path
+    assert content_type == STRATEGIC_MERGE_PATCH
+    stamp = _annotation_stamp(body)
+    assert datetime.fromisoformat(stamp).tzinfo is not None
+
+
+@pytest.mark.parametrize("view", [ExplorerView.PODS, ExplorerView.SERVICES])
+async def test_restart_resource_rejects_non_restartable_views(view: ExplorerView) -> None:
+    client = FakeKubeClient()
+    with pytest.raises(ValueError, match="Restart is not supported"):
+        await restart_resource(client, view, "payments", "x")
+
+
+async def test_delete_pods_collects_per_pod_outcomes() -> None:
+    client = FakeKubeClient()
+    client.delete_errors[f"{_PODS}/bad"] = KubeApiError("boom", status=500)
+
+    result = await delete_pods(client, "payments", ["b-pod", "bad", "a-pod", "a-pod", ""])
+
+    assert result.deleted == ("a-pod", "b-pod")
+    assert result.failed == (("bad", "boom"),)
+    assert sorted(client.deletes) == [f"{_PODS}/a-pod", f"{_PODS}/b-pod", f"{_PODS}/bad"]
+
+
+async def test_delete_pods_without_names_is_a_noop() -> None:
+    client = FakeKubeClient()
+    result = await delete_pods(client, "payments", [])
+    assert result.deleted == ()
+    assert result.failed == ()
+    assert client.calls == []
+
+
+# --- logs --------------------------------------------------------------------------
+
+
+async def test_read_pod_logs_uses_the_default_limit() -> None:
+    client = FakeKubeClient()
+    client.text_routes[f"{_PODS}/api-0/log"] = "first\nsecond\n"
+
+    text = await read_pod_logs(client, "payments", "api-0")
+
+    assert text == "first\nsecond\n"
+    assert client.calls[0] == (
+        "GET_TEXT",
+        f"{_PODS}/api-0/log",
+        {
+            "follow": "false",
+            "timestamps": "false",
+            "tailLines": "500",
+            "limitBytes": "5242880",
+        },
+    )
+
+
+async def test_read_pod_logs_forwards_the_options() -> None:
+    client = FakeKubeClient()
+    client.text_routes[f"{_PODS}/api-0/log"] = ""
+
+    await read_pod_logs(
+        client,
+        "payments",
+        "api-0",
+        container_name="app",
+        tail_lines=10,
+        since_seconds=90,
+        timestamps=True,
+        limit_bytes=None,
+    )
+
+    assert client.calls[0][2] == {
+        "follow": "false",
+        "timestamps": "true",
+        "container": "app",
+        "sinceSeconds": "90",
+        "tailLines": "10",
+    }
+
+
+async def test_stream_pod_logs_follows_the_pod() -> None:
+    client = FakeKubeClient()
+    client.log_streams[f"{_PODS}/api-0/log"] = ["one", "two"]
+
+    lines = [line async for line in stream_pod_logs(client, "payments", "api-0", tail_lines=5)]
+
+    assert lines == ["one", "two"]
+    assert client.stream_calls == [
+        (f"{_PODS}/api-0/log", {"follow": "true", "timestamps": "false", "tailLines": "5"})
     ]
 
 
-def test_render_secret_details_formats_secret() -> None:
-    assert (
-        render_secret_details(
-            SecretSummary(
-                name="app-secrets",
-                type="Opaque",
-                data_items=2,
-                immutable="yes",
-                age="1h",
-            )
-        )
-        == "secret\nname: app-secrets\ntype: Opaque\ndata-items: 2\nimmutable: yes\nage: 1h"
+# --- workload lookups --------------------------------------------------------------
+
+
+async def test_list_pods_for_workload_selects_by_match_labels() -> None:
+    client = FakeKubeClient()
+    client.json_routes["/apis/apps/v1/namespaces/payments/deployments/api"] = raw_deployment("api")
+    client.json_routes[_PODS] = {"items": [raw_pod("api-1"), raw_pod("api-0"), {"metadata": {}}]}
+
+    names = await list_pods_for_workload(client, "payments", ExplorerView.DEPLOYMENTS, "api")
+
+    assert names == ["api-0", "api-1"]
+    assert client.calls[1] == ("GET_JSON", _PODS, {"labelSelector": "app=api"})
+
+
+async def test_list_pods_for_workload_without_selector_returns_early() -> None:
+    client = FakeKubeClient()
+    client.json_routes["/apis/apps/v1/namespaces/payments/deployments/api"] = raw_deployment(
+        "api", selector={}
+    )
+
+    assert await list_pods_for_workload(client, "payments", ExplorerView.DEPLOYMENTS, "api") == []
+    assert len(client.calls) == 1
+
+
+async def test_get_pod_workload_follows_a_replicaset_to_its_deployment() -> None:
+    client = FakeKubeClient()
+    client.json_routes[f"{_PODS}/api-7f2"] = raw_pod("api-7f2", owners=(("ReplicaSet", "api-abc"),))
+    client.json_routes["/apis/apps/v1/namespaces/payments/replicasets/api-abc"] = {
+        "metadata": {
+            "name": "api-abc",
+            "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": True}],
+        }
+    }
+
+    workload = await get_pod_workload(client, "payments", "api-7f2")
+
+    assert workload == (ExplorerView.DEPLOYMENTS, "api")
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "expected"),
+    [
+        ("Deployment", "api", (ExplorerView.DEPLOYMENTS, "api")),
+        ("StatefulSet", "db", (ExplorerView.STATEFULSETS, "db")),
+        ("Job", "migration", None),
+    ],
+)
+async def test_get_pod_workload_reads_direct_owners(
+    kind: str, name: str, expected: tuple[ExplorerView, str] | None
+) -> None:
+    client = FakeKubeClient()
+    client.json_routes[f"{_PODS}/pod-1"] = raw_pod("pod-1", owners=((kind, name),))
+    assert await get_pod_workload(client, "payments", "pod-1") == expected
+
+
+async def test_get_pod_workload_ignores_uncontrolled_owners() -> None:
+    raw = raw_pod("pod-1")
+    raw["metadata"] = {
+        "name": "pod-1",
+        "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": False}],
+    }
+    client = FakeKubeClient()
+    client.json_routes[f"{_PODS}/pod-1"] = raw
+    assert await get_pod_workload(client, "payments", "pod-1") is None
+
+
+async def test_get_pod_workload_rejects_a_replicaset_without_deployment() -> None:
+    client = FakeKubeClient()
+    client.json_routes[f"{_PODS}/pod-1"] = raw_pod("pod-1", owners=(("ReplicaSet", "api-abc"),))
+    client.json_routes["/apis/apps/v1/namespaces/payments/replicasets/api-abc"] = {
+        "metadata": {"name": "api-abc", "ownerReferences": [{"kind": "Job", "name": "j"}]}
+    }
+    assert await get_pod_workload(client, "payments", "pod-1") is None
+
+
+# --- rendering ---------------------------------------------------------------------
+
+
+def test_render_row_details_for_a_workload() -> None:
+    row = DeploymentRow(
+        name="api",
+        ready_count=2,
+        desired_count=2,
+        up_to_date=2,
+        available=2,
+        age_seconds=120,
+        containers=("app", "sidecar"),
+        cpu_req_m=250,
+        mem_req_b=256 * 1024**2,
+    )
+    assert render_row_details(row) == (
+        "deployment/api\n"
+        "ready       2/2\n"
+        "up-to-date  2\n"
+        "available   2\n"
+        "age         2m\n"
+        "containers  app, sidecar\n"
+        "cpu         req 250m\n"
+        "memory      req 256Mi"
     )
 
 
-def test_namespace_summary_from_api_item_reads_operational_fields() -> None:
-    item = SimpleNamespace(
-        metadata=SimpleNamespace(
-            name="airflow",
-            creation_timestamp=datetime(2026, 4, 2, 11, 0, tzinfo=UTC),
-        ),
-        status=SimpleNamespace(phase="Active"),
+def test_render_row_details_for_a_pod_includes_containers() -> None:
+    row = PodRow(
+        name="api-0",
+        ready_count=1,
+        total_count=1,
+        status="Running",
+        restarts=0,
+        age_seconds=60,
+        containers=("app",),
+        cpu_req_m=100,
+        mem_req_b=128 * 1024**2,
+        node="node-a",
+        pod_ip="10.0.0.2",
+        host_ip="192.168.1.2",
+        qos_class="Burstable",
+        priority="0",
+        created="2026-01-01T00:00:00Z",
+        started="2026-01-01T00:00:00Z",
+    )
+    assert render_row_details(row, raw_pod()) == (
+        "pod/api-0\n"
+        "status      Running\n"
+        "ready       1/1\n"
+        "restarts    0\n"
+        "age         1m\n"
+        "node        node-a\n"
+        "pod ip      10.0.0.2\n"
+        "host ip     192.168.1.2\n"
+        "qos         Burstable\n"
+        "priority    0\n"
+        "containers  app\n"
+        "cpu         -/100m  lim -\n"
+        "memory      -/128Mi  lim -\n"
+        "created     2026-01-01T00:00:00Z\n"
+        "started     2026-01-01T00:00:00Z\n"
+        "conditions  -\n"
+        "owners      -\n"
+        "\n"
+        "containers\n"
+        "app\n"
+        "  state     Running\n"
+        "  ready     yes\n"
+        "  restarts  0\n"
+        "  image     nginx:1.27\n"
+        "  cpu       req 100m  lim -\n"
+        "  memory    req 128Mi  lim -"
     )
 
-    assert namespace_summary_from_api_item(
-        item, now=datetime(2026, 4, 2, 12, 0, tzinfo=UTC), current_namespace="airflow"
-    ) == NamespaceSummary(name="airflow", status="Active", age="1h", current="*")
+
+def test_render_row_details_without_raw_pod_skips_containers() -> None:
+    row = PodRow(
+        name="api-0",
+        ready_count=1,
+        total_count=1,
+        status="Running",
+        restarts=0,
+        age_seconds=60,
+        containers=("app",),
+    )
+    text = render_row_details(row)
+    assert text.startswith("pod/api-0\n")
+    assert "containers\napp" not in text
 
 
-@pytest.mark.asyncio
-async def test_list_namespace_summaries_maps_api_items() -> None:
-    items = [
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="airflow"), status=SimpleNamespace(phase="Active")
-        ),
-        SimpleNamespace(
-            metadata=SimpleNamespace(name="billing"), status=SimpleNamespace(phase="Active")
-        ),
+def test_render_row_details_marks_namespace_flags() -> None:
+    row = NamespaceRow(
+        name="kube-system",
+        status="Active",
+        age_seconds=3600,
+        current=True,
+        hidden=True,
+    )
+    assert render_row_details(row) == (
+        "namespace/kube-system\nstatus   Active\nage      1h\ncurrent  yes\nhidden   yes"
+    )
+
+
+def test_render_describe_text_summarises_a_pod() -> None:
+    raw: dict[str, object] = {
+        "kind": "Pod",
+        "metadata": {
+            "name": "api-0",
+            "namespace": "payments",
+            "labels": {"tier": "web", "app": "api"},
+            "annotations": {"note": "x" * 100},
+        },
+        "spec": {
+            "replicas": 2,
+            "selector": {"matchLabels": {"app": "api"}},
+            "containers": [
+                {
+                    "name": "app",
+                    "image": "nginx:1.27",
+                    "resources": {
+                        "requests": {"cpu": "100m", "memory": "128Mi"},
+                        "limits": {"cpu": "1"},
+                    },
+                    "ports": [{"containerPort": 80}],
+                }
+            ],
+        },
+        "status": {
+            "phase": "Running",
+            "podIP": "10.0.0.2",
+            "conditions": [{"type": "Ready", "status": "True"}],
+        },
+    }
+
+    lines = render_describe_text(raw).splitlines()
+
+    assert lines[0] == "Name:        api-0"
+    assert lines[1] == "Namespace:   payments"
+    assert lines[2].startswith("Age:         ")
+    assert lines[3:] == [
+        "Labels:",
+        "  app=api",
+        "  tier=web",
+        "Annotations:",
+        f"  note={_short('x' * 100)}",
+        "Containers:",
+        "  app: nginx:1.27",
+        "    requests: cpu=100m, memory=128Mi",
+        "    limits: cpu=1",
+        "    ports: 80",
+        "Replicas:    2",
+        "Selector:    app=api",
+        "Phase:       Running",
+        "Pod IP: 10.0.0.2",
+        "Conditions:",
+        "  Ready: True",
     ]
 
-    class FakeCoreV1:
-        async def list_namespace(self) -> SimpleNamespace:
-            return SimpleNamespace(items=items)
 
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
-
-    assert await list_namespace_summaries(kube_client, current_namespace="billing") == [
-        NamespaceSummary(name="airflow", status="Active", age="-", current=""),
-        NamespaceSummary(name="billing", status="Active", age="-", current="*"),
-    ]
+def test_render_describe_text_defaults_missing_fields() -> None:
+    lines = render_describe_text({}).splitlines()
+    assert lines[0] == "Name:        -"
+    assert lines[1] == "Namespace:   -"
+    assert lines[2].startswith("Age:         ")
 
 
-def test_render_namespace_details_formats_namespace() -> None:
-    assert (
-        render_namespace_details(
-            NamespaceSummary(name="airflow", status="Active", age="1h", current="*")
-        )
-        == "namespace\nname: airflow\nstatus: Active\nage: 1h\ncurrent: *"
+def _short(text: str) -> str:
+    return f"{text[:77]}..."
+
+
+def test_render_event_details() -> None:
+    event = EventSummary(
+        name="evt-1",
+        event_type="Warning",
+        reason="BackOff",
+        message="  restarting container  ",
+        age_seconds=125,
+        object_kind="Pod",
+        object_name="api-0",
+        count=3,
+    )
+    assert render_event_details(event) == (
+        "Warning  BackOff  (2m)\nobject: Pod/api-0\ncount: 3\nname: evt-1\n\nrestarting container"
     )
 
 
-def test_render_context_details_formats_context() -> None:
-    assert (
-        render_context_details(
-            ContextSummary(
-                name="prod",
-                cluster="prod-cluster",
-                user="prod-user",
-                namespace="airflow",
-                current="*",
-            )
-        )
-        == "context\nname: prod\ncluster: prod-cluster\nuser: prod-user\nnamespace: airflow\ncurrent: *"
+def test_render_event_details_without_a_message() -> None:
+    event = EventSummary(
+        name="evt-2",
+        event_type="Normal",
+        reason="Pulled",
+        message="",
+        age_seconds=0,
+        object_kind="Pod",
+        object_name="api-0",
+        count=1,
     )
+    assert render_event_details(event).endswith("\n\n-")
 
 
-def test_container_summaries_from_pod_reads_operational_fields() -> None:
-    pod = SimpleNamespace(
-        metadata=SimpleNamespace(name="api-1"),
-        spec=SimpleNamespace(
-            containers=[
-                SimpleNamespace(
-                    name="api",
-                    image="ghcr.io/example/api:1.0.0",
-                    resources=SimpleNamespace(requests={"cpu": "250m", "memory": "128Mi"}),
-                ),
-                SimpleNamespace(
-                    name="sidecar",
-                    image="ghcr.io/example/sidecar:1.0.0",
-                    resources=SimpleNamespace(requests={"cpu": "100m", "memory": "64Mi"}),
-                ),
-            ]
-        ),
-        status=SimpleNamespace(
-            container_statuses=[
-                SimpleNamespace(
-                    name="api",
-                    ready=True,
-                    restart_count=1,
-                    state=SimpleNamespace(running=SimpleNamespace()),
-                ),
-                SimpleNamespace(
-                    name="sidecar",
-                    ready=False,
-                    restart_count=0,
-                    state=SimpleNamespace(waiting=SimpleNamespace()),
-                ),
-            ]
-        ),
-    )
-
-    assert container_summaries_from_pod(pod) == [
-        ContainerSummary(
-            name="api",
-            pod="api-1",
-            ready="yes",
-            state="Running",
-            restarts=1,
-            image="ghcr.io/example/api:1.0.0",
-            cpu="250m",
-            memory="128Mi",
-        ),
-        ContainerSummary(
-            name="sidecar",
-            pod="api-1",
-            ready="no",
-            state="Waiting",
-            restarts=0,
-            image="ghcr.io/example/sidecar:1.0.0",
-            cpu="100m",
-            memory="64Mi",
-        ),
-    ]
+# --- specs -------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_list_pod_containers_reads_selected_pod() -> None:
-    pod = SimpleNamespace(
-        metadata=SimpleNamespace(name="api-1"),
-        spec=SimpleNamespace(
-            containers=[
-                SimpleNamespace(
-                    name="api",
-                    image="ghcr.io/example/api:1.0.0",
-                    resources=SimpleNamespace(requests={}),
-                )
-            ]
-        ),
-        status=SimpleNamespace(
-            container_statuses=[
-                SimpleNamespace(
-                    name="api",
-                    ready=True,
-                    restart_count=0,
-                    state=SimpleNamespace(running=SimpleNamespace()),
-                )
-            ]
-        ),
-    )
-
-    class FakeCoreV1:
-        async def read_namespaced_pod(self, name: str, namespace: str) -> SimpleNamespace:
-            assert name == "api-1"
-            assert namespace == "payments"
-            return pod
-
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
-
-    assert await list_pod_containers(kube_client, "payments", "api-1") == [
-        ContainerSummary(
-            name="api",
-            pod="api-1",
-            ready="yes",
-            state="Running",
-            restarts=0,
-            image="ghcr.io/example/api:1.0.0",
-            cpu="-",
-            memory="-",
-        )
-    ]
+@pytest.mark.parametrize(
+    ("view", "namespace", "name", "expected"),
+    [
+        (ExplorerView.PODS, "payments", None, "/api/v1/namespaces/payments/pods"),
+        (ExplorerView.PODS, "payments", "api-0", "/api/v1/namespaces/payments/pods/api-0"),
+        (ExplorerView.PODS, None, None, "/api/v1/pods"),
+        (ExplorerView.NAMESPACES, "payments", None, "/api/v1/namespaces"),
+        (ExplorerView.NAMESPACES, None, "payments", "/api/v1/namespaces/payments"),
+        (ExplorerView.DEPLOYMENTS, None, None, "/apis/apps/v1/deployments"),
+    ],
+)
+def test_resource_path(
+    view: ExplorerView, namespace: str | None, name: str | None, expected: str
+) -> None:
+    assert resource_path(resource_spec(view), namespace, name) == expected
 
 
-def test_render_container_details_formats_container() -> None:
-    assert (
-        render_container_details(
-            ContainerSummary(
-                name="api",
-                pod="api-1",
-                ready="yes",
-                state="Running",
-                restarts=1,
-                image="ghcr.io/example/api:1.0.0",
-                cpu="250m",
-                memory="128Mi",
-            )
-        )
-        == "container\nname: api\npod: api-1\nready: yes\nstate: Running\nrestarts: 1\nimage: ghcr.io/example/api:1.0.0\ncpu: 250m\nmemory: 128Mi"
-    )
+def test_resource_spec_rejects_non_resource_views() -> None:
+    with pytest.raises(ValueError, match="not a Kubernetes resource"):
+        resource_spec(ExplorerView.CONTEXTS)
 
 
-@pytest.mark.asyncio
-async def test_read_pod_logs_reads_selected_pod_and_container() -> None:
-    class FakeCoreV1:
-        async def read_namespaced_pod_log(self, name: str, namespace: str, **kwargs) -> str:
-            assert name == "api-1"
-            assert namespace == "payments"
-            assert kwargs == {"tail_lines": 500, "timestamps": False, "container": "api"}
-            return "line-1\nline-2"
-
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
-
-    assert (
-        await read_pod_logs(kube_client, "payments", "api-1", container_name="api")
-        == "line-1\nline-2"
-    )
-
-
-@pytest.mark.asyncio
-async def test_stream_pod_logs_yields_lines() -> None:
-    class FakeContent:
-        def __init__(self) -> None:
-            self.lines = [b"line-1\n", b"line-2\n", b""]
-
-        async def readline(self) -> bytes:
-            return self.lines.pop(0)
-
-    class FakeResponse:
-        def __init__(self) -> None:
-            self.content = FakeContent()
-            self.closed = False
-
-        def close(self) -> None:
-            self.closed = True
-
-    response = FakeResponse()
-
-    class FakeCoreV1:
-        async def read_namespaced_pod_log(self, name: str, namespace: str, **kwargs):
-            assert name == "api-1"
-            assert namespace == "payments"
-            assert kwargs["follow"] is True
-            assert kwargs["_preload_content"] is False
-            return response
-
-    kube_client = SimpleNamespace(core_v1=FakeCoreV1())
-
-    lines = [
-        line
-        async for line in stream_pod_logs(kube_client, "payments", "api-1", container_name="api")
-    ]
-
-    assert lines == ["line-1", "line-2"]
-    assert response.closed is True
-
-
-def test_parse_since_duration_supports_kubectl_style_values() -> None:
-    assert parse_since_duration("") is None
-    assert parse_since_duration("30s") == 30
-    assert parse_since_duration("5m") == 300
-    assert parse_since_duration("2h") == 7200
-    assert parse_since_duration("1d") == 86400
+@pytest.mark.parametrize(
+    ("name", "patterns", "expected"),
+    [
+        ("kube-system", ["kube-*"], True),
+        ("payments", ["kube-*"], False),
+        ("kube-system", [], False),
+        ("payments", ["payments", "default"], True),
+        ("payments", ["pay*"], True),
+    ],
+)
+def test_is_namespace_hidden(name: str, patterns: list[str], expected: bool) -> None:
+    assert is_namespace_hidden(name, patterns) is expected
