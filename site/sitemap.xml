@@ -2,15 +2,15 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
-    <loc>https://cadumagalhaes.dev/kuno/</loc>
-    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cadumagalhaes.dev/kuno/"/>
-    <xhtml:link rel="alternate" hreflang="en" href="https://cadumagalhaes.dev/kuno/en/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://cadumagalhaes.dev/kuno/"/>
+    <loc>https://kuno.cadumagalhaes.dev/</loc>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://kuno.cadumagalhaes.dev/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://kuno.cadumagalhaes.dev/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://kuno.cadumagalhaes.dev/"/>
   </url>
   <url>
-    <loc>https://cadumagalhaes.dev/kuno/en/</loc>
-    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cadumagalhaes.dev/kuno/"/>
-    <xhtml:link rel="alternate" hreflang="en" href="https://cadumagalhaes.dev/kuno/en/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://cadumagalhaes.dev/kuno/"/>
+    <loc>https://kuno.cadumagalhaes.dev/en/</loc>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://kuno.cadumagalhaes.dev/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://kuno.cadumagalhaes.dev/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://kuno.cadumagalhaes.dev/"/>
   </url>
 </urlset>

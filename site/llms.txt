@@ -9,8 +9,8 @@
 
 ## Product
 
-- [Landing page](https://cadumagalhaes.dev/kuno/): what the UI does, screenshots of the pod explorer, logs, YAML and events views, and the interactive demo.
-- [English landing page](https://cadumagalhaes.dev/kuno/en/)
+- [Landing page](https://kuno.cadumagalhaes.dev/): what the UI does, screenshots of the pod explorer, logs, YAML and events views, and the interactive demo.
+- [English landing page](https://kuno.cadumagalhaes.dev/en/)
 - [Changelog](https://github.com/1cadumagalhaes/kuno/blob/main/CHANGELOG.md)
 - [Source](https://github.com/1cadumagalhaes/kuno)
 
