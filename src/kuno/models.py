@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, TypeAlias
 
@@ -167,59 +167,36 @@ ResourceRow: TypeAlias = (
 )
 
 
-@dataclass(slots=True)
-class PodSummary:
+@dataclass(frozen=True, slots=True)
+class EventSummary:
     name: str
-    ready: str
-    status: str
-    restarts: int
-    age: str
-    containers: str
-    cpu: str
-    memory: str
-    cpu_usage: str = "-"
-    cpu_requests: str = "-"
-    cpu_limits: str = "-"
-    memory_usage: str = "-"
-    memory_requests: str = "-"
-    memory_limits: str = "-"
-    node: str = "-"
-    pod_ip: str = "-"
-    host_ip: str = "-"
-    qos_class: str = "-"
-    priority: str = "-"
-    created: str = "-"
-    started: str = "-"
-    conditions: tuple[str, ...] = field(default_factory=tuple)
-    owners: tuple[str, ...] = field(default_factory=tuple)
-    container_details: tuple[str, ...] = field(default_factory=tuple)
+    event_type: str
+    reason: str
+    message: str
+    age_seconds: int | None
+    object_kind: str
+    object_name: str
+    count: int
 
 
-@dataclass(slots=True)
-class ContainerSummary:
-    name: str
-    pod: str
-    ready: str
-    state: str
-    restarts: int
-    image: str
-    cpu: str
-    memory: str
-
-
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class PodSource:
     pod_name: str
     container_name: str | None = None
-    all_containers: list[str] | None = None
+    all_containers: tuple[str, ...] = ()
+    kind: Literal["pod"] = "pod"
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class WorkloadSource:
-    kind: str
+    workload_kind: Literal["deployment", "statefulset"]
     name: str
-    pod_names: list[str]
+    pod_names: tuple[str, ...]
     namespace: str
+    kind: Literal["workload"] = "workload"
+
+
+LogSource: TypeAlias = PodSource | WorkloadSource
 
 
 @dataclass(slots=True)
@@ -229,77 +206,3 @@ class ContextSummary:
     user: str
     namespace: str
     current: str
-
-
-@dataclass(slots=True)
-class NamespaceSummary:
-    name: str
-    status: str
-    age: str
-    current: str
-
-
-@dataclass(slots=True)
-class DeploymentSummary:
-    name: str
-    ready: str
-    up_to_date: int
-    available: int
-    age: str
-    containers: str
-    cpu: str
-    memory: str
-
-
-@dataclass(slots=True)
-class StatefulSetSummary:
-    name: str
-    ready: str
-    updated: int
-    current: int
-    age: str
-    containers: str
-    cpu: str
-    memory: str
-
-
-@dataclass(slots=True)
-class ServiceSummary:
-    name: str
-    type: str
-    cluster_ip: str
-    ports: str
-    age: str
-    selector: str
-
-
-@dataclass(slots=True)
-class PvcSummary:
-    name: str
-    status: str
-    volume: str
-    capacity: str
-    access: str
-    storage_class: str
-    age: str
-
-
-@dataclass(slots=True)
-class SecretSummary:
-    name: str
-    type: str
-    data_items: int
-    immutable: str
-    age: str
-
-
-@dataclass(slots=True)
-class EventSummary:
-    name: str
-    type: str
-    reason: str
-    message: str
-    age: str
-    object_kind: str
-    object_name: str
-    count: int

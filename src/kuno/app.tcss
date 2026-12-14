@@ -1,370 +1,100 @@
-Screen {
-    background: transparent;
-}
+Screen { background: $background; }
 
 #status-line {
     background: $primary;
-    color: $text;
+    color: auto;
     height: 1;
     padding: 0 1;
-    margin: 0;
     text-style: bold;
 }
 
-#breadcrumb {
-    height: auto;
-    margin: 1 1 0 1;
-    padding: 0 1;
-}
+#breadcrumb { height: auto; margin: 1 1 0 1; padding: 0 1; }
 
-
-#explorer {
-    background: transparent;
-    height: 1fr;
-    margin: 0 1 1 1;
-}
-
-#pod-panel {
-    background: transparent;
+/* Panel shapes: one rule per geometry, shared by every screen. */
+.main-panel, #pod-panel, #describe-panel, #events-table {
     border: round $primary;
     height: 1fr;
     margin-right: 1;
     width: 2fr;
 }
 
-#info-panel {
-    background: transparent;
+.side-panel, #logs-detail-panel, #events-detail-panel {
     border: round $primary;
+    display: none;
     height: 1fr;
     width: 1fr;
 }
 
-#pod-table {
-    background: transparent;
-    height: 1fr;
-}
+#pod-panel { background: transparent; }
+#info-panel { background: transparent; border: round $primary; height: 1fr; width: 1fr; }
+#explorer { background: transparent; height: 1fr; margin: 0 1 1 1; }
+#pod-table { background: transparent; height: 1fr; }
+#pod-info { background: transparent; height: 1fr; padding: 1; }
+.panel-title { background: $primary; color: auto; padding: 0 1; text-style: bold; }
 
-#pod-table > .datatable--even-row {
-    background: $surface 10%;
-}
+#pod-table > .datatable--even-row { background: $surface 10%; }
+#pod-table > .datatable--odd-row { background: $surface 15%; }
+#pod-table > .datatable--cursor { background: $primary; color: auto; }
 
-#pod-table > .datatable--odd-row {
-    background: $surface 15%;
-}
+#command-area { display: none; dock: bottom; height: auto; padding: 0 1 1 1; }
+#command-bar { height: 3; }
+#command-prefix { border: round $primary; content-align: center middle; height: 3; min-width: 3; width: 3; }
+#command-input { border: round $primary; height: 3; margin-left: 1; width: 1fr; }
+#command-suggestions { border: round $primary; display: none; height: auto; margin-top: 1; max-height: 6; padding: 0 1; }
 
-#pod-table > .datatable--cursor {
-    background: $primary;
-    color: $text;
-}
+/* Modals: about, shortcuts and the confirm dialog. */
+#about-panel { background: $surface; border: round $primary; height: auto; margin: 8 24; padding: 1 2; width: auto; }
 
-#pod-info {
-    background: transparent;
-    height: 1fr;
-    padding: 1;
-}
-
-.panel-title {
-    background: $primary;
-    color: $text;
-    text-style: bold;
-    padding: 0 1;
-}
-
-#command-area {
-    display: none;
-    dock: bottom;
-    height: auto;
-    margin: 0 1 1 1;
-}
-
-#command-bar {
-    height: 3;
-}
-
-#command-prefix {
-    border: round $primary;
-    content-align: center middle;
-    height: 3;
-    min-width: 3;
-    width: 3;
-}
-
-#command-input {
-    border: round $primary;
-    height: 3;
-    margin-left: 1;
-    width: 1fr;
-}
-
-#command-suggestions {
-    border: round $primary;
-    display: none;
-    height: auto;
-    margin-top: 1;
-    max-height: 6;
-    padding: 0 1;
-}
-
-#about-panel {
+#shortcuts-screen { align: center middle; background: transparent; height: 100%; width: 100%; }
+#shortcuts-panel {
     background: $surface;
     border: round $primary;
     height: auto;
-    margin: 8 24;
-    padding: 1 2;
-    width: auto;
-}
-
-#shortcuts-screen {
-    align: center middle;
-    background: transparent;
-    height: 100%;
-    width: 100%;
-}
-
-#shortcuts-screen > Vertical {
-    background: $surface;
-    border: round $primary;
-    height: auto;
-    max-width: 100;
     max-height: 80%;
+    max-width: 100;
     padding: 1 2;
     width: 88%;
 }
+#shortcuts-screen Vertical, #shortcuts-screen Horizontal, #shortcuts-screen Static { height: auto; }
+#shortcuts-title { color: $primary; margin-bottom: 1; text-style: bold; }
+#shortcuts-intro { color: $text-muted; margin: 0 0 1 0; }
+.shortcuts-column { padding: 0 1; width: 1fr; }
+#shortcuts-commands, #shortcuts-current, #shortcuts-palette, #shortcuts-screen-specific { margin: 1 0 0 0; padding: 0 1; }
 
-#shortcuts-screen > Vertical > Horizontal {
-    height: auto;
-    margin: 0;
-    padding: 0;
-}
+#confirm-dialog { background: $surface; border: round $primary; height: auto; margin: 8 24; padding: 1 2; width: auto; }
+#confirm-title { text-style: bold; }
+#confirm-actions { height: auto; margin-top: 1; }
 
-#shortcuts-screen Horizontal {
-    height: auto;
-}
+/* Viewers: logs, manifest, describe and events share the same bar and panels. */
+LogsScreen { layout: vertical; }
 
-#shortcuts-screen Static {
-    height: auto;
-}
+.controls-bar, #logs-controls, #manifest-controls, #describe-controls, #events-controls { height: 3; margin: 1 1 0 1; }
+.search-input, #logs-filter, #manifest-search, #describe-search, #events-search { border: round $primary; height: 3; width: 1fr; }
+.match-status, #manifest-match-status, #describe-match-status, #events-match-status { color: $text-muted; content-align: center middle; height: 3; margin-left: 1; width: auto; }
 
-#shortcuts-title {
-    color: $primary;
-    text-style: bold;
-    margin-bottom: 1;
-}
+#logs-since { border: round $primary; height: 3; width: 24; }
+LogView { background: $background; border: round $primary; color: $text; height: 1fr; padding: 0 1; width: 1fr; }
+LogView:focus { background-tint: $foreground 5%; }
+#logs-output { margin: 1; width: 2fr; }
 
-#shortcuts-intro {
-    color: $text-muted;
-    margin: 0 0 1 0;
-}
+#logs-detail-panel { margin: 1 1 1 0; }
+#logs-detail-content, #events-detail-content { height: 1fr; padding: 1; }
+.viewer-body, #describe-body, #events-body { height: 1fr; margin: 1; }
+#describe-panel { padding: 0 1; }
+#describe-events-panel { border: round $primary; height: 1fr; width: 1fr; }
+#describe-events { height: 1fr; padding: 1; }
+#manifest-panel { border: round $primary; height: 1fr; margin: 1; padding: 0 1; }
 
-.shortcuts-column {
-    width: 1fr;
-    padding: 0 1;
-}
+#config-panel { border: round $primary; height: 1fr; margin: 1; padding: 1; }
+.config-section { height: auto; margin-bottom: 1; }
+.config-row { height: auto; margin: 1 0; }
+.config-label { padding: 1 2 0 1; width: 20; }
+#config-panel Input, #config-panel Select { width: 1fr; }
 
-#shortcuts-commands {
-    margin: 1 0 0 0;
-    padding: 0 1;
-}
+Switch .switch--slider, Switch:light .switch--slider { color: $text-muted; background: $background; }
+Switch.-on .switch--slider, Switch:light.-on .switch--slider { color: $success; background: $background; }
+Switch:focus { border: tall $primary; }
+FooterKey .footer-key--key { background: $primary; color: auto; }
 
-#shortcuts-current,
-#shortcuts-palette,
-#shortcuts-screen-specific {
-    margin: 1 0 0 0;
-    padding: 0 1;
-}
-
-LogsScreen {
-    layout: vertical;
-}
-
-#logs-controls {
-    height: 3;
-    margin: 1 1 0 1;
-}
-
-#logs-since {
-    border: round $primary;
-    height: 3;
-    width: 24;
-}
-
-#logs-filter {
-    border: round $primary;
-    height: 3;
-    margin-left: 1;
-    width: 1fr;
-}
-
-#logs-output {
-    border: round $primary;
-    height: 1fr;
-    margin: 1;
-    padding: 0 1;
-    width: 2fr;
-}
-
-#logs-detail-panel {
-    border: round $primary;
-    display: none;
-    height: 1fr;
-    margin: 1 1 1 0;
-    width: 1fr;
-}
-
-#logs-detail-content {
-    height: 1fr;
-    padding: 1;
-}
-
-#confirm-dialog {
-    background: $surface;
-    border: round $primary;
-    height: auto;
-    margin: 8 24;
-    padding: 1 2;
-    width: auto;
-}
-
-#confirm-title {
-    text-style: bold;
-}
-
-#confirm-actions {
-    height: auto;
-    margin-top: 1;
-}
-
-#manifest-controls {
-    height: 3;
-    margin: 1 1 0 1;
-}
-
-#manifest-search {
-    border: round $primary;
-    height: 3;
-    width: 1fr;
-}
-
-#manifest-match-status {
-    color: $text-muted;
-    content-align: center middle;
-    height: 3;
-    margin-left: 1;
-    width: auto;
-}
-
-#manifest-panel {
-    border: round $primary;
-    height: 1fr;
-    margin: 1;
-    padding: 0 1;
-}
-
-#describe-controls {
-    height: 3;
-    margin: 1 1 0 1;
-}
-
-#describe-search {
-    border: round $primary;
-    height: 3;
-    width: 1fr;
-}
-
-#describe-match-status {
-    color: $text-muted;
-    content-align: center middle;
-    height: 3;
-    margin-left: 1;
-    width: auto;
-}
-
-#describe-body {
-    height: 1fr;
-    margin: 1;
-}
-
-#describe-panel {
-    border: round $primary;
-    height: 1fr;
-    padding: 0 1;
-    width: 2fr;
-}
-
-#describe-events-panel {
-    border: round $primary;
-    height: 1fr;
-    margin-left: 1;
-    width: 1fr;
-}
-
-#describe-events {
-    height: 1fr;
-    padding: 1;
-}
-
-#events-controls {
-    height: 3;
-    margin: 1 1 0 1;
-}
-
-#events-search {
-    border: round $primary;
-    height: 3;
-    width: 1fr;
-}
-
-#events-match-status {
-    color: $text-muted;
-    content-align: center middle;
-    height: 3;
-    margin-left: 1;
-    width: auto;
-}
-
-#events-body {
-    height: 1fr;
-    margin: 1;
-}
-
-#events-table {
-    border: round $primary;
-    height: 1fr;
-    width: 2fr;
-}
-
-#events-detail-panel {
-    border: round $primary;
-    display: none;
-    height: 1fr;
-    margin-left: 1;
-    width: 1fr;
-}
-
-#events-detail-content {
-    height: 1fr;
-    padding: 1;
-}
-
-#config-panel {
-    border: round $primary;
-    height: 1fr;
-    margin: 1;
-    padding: 1;
-}
-
-.config-section {
-    height: auto;
-    margin-bottom: 1;
-}
-
-.config-row {
-    height: auto;
-    margin-bottom: 1;
-    margin-top: 1;
-}
-
-.config-label {
-    padding: 1 2 0 1;
-    width: 20;
-}
+SplashScreen { align: center middle; background: $surface; }
+#splash-logo { color: $primary; text-align: center; }
