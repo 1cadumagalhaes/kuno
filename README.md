@@ -180,7 +180,7 @@ kuno remembers the last namespace you used per context (stored in `~/.cache/kuno
 ```sh
 uv sync
 make test
-make check   # format + lint + typecheck + tests
+make check   # format + lint + typecheck + changelog + tests
 make run     # run against current kubeconfig
 
 To target a specific context or namespace during development:

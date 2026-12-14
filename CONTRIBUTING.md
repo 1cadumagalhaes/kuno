@@ -36,6 +36,17 @@ Open an issue using the feature request template. Describe:
 3. Ensure all tests pass
 4. Open a pull request
 
+## Releasing
+
+Releases are cut from a tag. The Release workflow checks that the tag matches `pyproject.toml` and the top `CHANGELOG.md` section, publishes to PyPI, and creates the GitHub Release from that changelog section.
+
+1. Add the release notes to `CHANGELOG.md` under a new `## [x.y.z] - YYYY-MM-DD` heading at the top.
+2. Bump `version` in `pyproject.toml` and run `uv lock` to refresh `uv.lock`.
+3. Commit, tag `vX.Y.Z`, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+4. Watch the Release workflow create the GitHub Release titled `kuno vX.Y.Z`.
+
+Preview or backfill release notes locally with `uv run python scripts/changelog.py notes vX.Y.Z`; `make check` runs the same changelog validation locally.
+
 ## Code Style
 
 - Follow standard conventions for the language in use

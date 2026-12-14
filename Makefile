@@ -45,6 +45,7 @@ check:
 	uv run ruff format --check .
 	uv run ruff check .
 	uv run ty check --error-on-warning
+	uv run python scripts/changelog.py check
 	uv run pytest
 
 og:
