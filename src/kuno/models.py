@@ -197,12 +197,3 @@ class WorkloadSource:
 
 
 LogSource: TypeAlias = PodSource | WorkloadSource
-
-
-@dataclass(slots=True)
-class ContextSummary:
-    name: str
-    cluster: str
-    user: str
-    namespace: str
-    current: str
