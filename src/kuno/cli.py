@@ -1,37 +1,29 @@
+"""Command-line entry point: argument parsing, debug logging and app startup."""
+
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+import logging
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-from kuno.app import SPLASH_LOGO, KunoApp
 from kuno.config import KunoConfig, load_config, merge_startup_config
 from kuno.models import StartupConfig
-from kuno.system_theme import query_terminal_palette
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
-class StoreUniqueValue(argparse.Action):
-    def __call__(
-        self,
-        parser: argparse.ArgumentParser,
-        namespace: argparse.Namespace,
-        values: str | Sequence[Any] | None,
-        option_string: str | None = None,
-    ) -> None:
-        if not isinstance(values, str):
-            parser.error(f"expected a string value for {self.dest}")
+    from kuno.system_theme import Palette
 
-        current = getattr(namespace, self.dest, None)
-        if current is not None and current != values:
-            parser.error(f"conflicting values provided for {self.dest}: {current!r} and {values!r}")
-        setattr(namespace, self.dest, values)
+DEBUG_LOG_PATH = Path("/tmp/kuno_debug.log")  # noqa: S108
+LOGGER_NAME = "kuno"
+SYSTEM_THEMES = frozenset({"system", "textual-ansi"})
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="kuno")
+    parser = argparse.ArgumentParser(prog="kuno", description="A terminal UI for Kubernetes.")
     parser.add_argument(
         "-v",
         "--version",
@@ -42,25 +34,60 @@ def build_parser() -> argparse.ArgumentParser:
         "-c",
         "--ctx",
         "--context",
-        dest="context",
-        action=StoreUniqueValue,
+        dest="contexts",
+        action="append",
+        metavar="CONTEXT",
         help="Kubernetes context to use",
     )
     parser.add_argument(
         "-n",
         "--ns",
         "--namespace",
-        dest="namespace",
-        action=StoreUniqueValue,
+        dest="namespaces",
+        action="append",
+        metavar="NAMESPACE",
         help="Kubernetes namespace to use",
     )
     parser.add_argument(
         "-d",
         "--debug",
         action="store_true",
-        help="Write debug output to /tmp/kuno_debug.log",
+        help=f"Write debug output to {DEBUG_LOG_PATH}",
     )
     return parser
+
+
+def parse_args(argv: Sequence[str] | None = None) -> tuple[StartupConfig, bool]:
+    parser = build_parser()
+    parsed = parser.parse_args(argv)
+    context = _unique_value(parser, _option(parsed, "contexts"), "context")
+    namespace = _unique_value(parser, _option(parsed, "namespaces"), "namespace")
+    debug = _option(parsed, "debug")
+    return StartupConfig(context=context, namespace=namespace), debug is True
+
+
+def main(argv: Sequence[str] | None = None, config: KunoConfig | None = None) -> int:
+    kuno_config = config if config is not None else load_config()
+    cli_config, debug = parse_args(argv)
+    startup_config = merge_startup_config(kuno_config, cli_config)
+    if debug:
+        logger = _enable_debug_logging()
+        logger.info(
+            "kuno starting: config=%s startup=%s theme=%s",
+            kuno_config.path,
+            startup_config,
+            kuno_config.theme,
+        )
+
+    from kuno.app import SPLASH_LOGO, KunoApp
+
+    app = KunoApp(
+        startup_config, kuno_config, terminal_palette=_terminal_palette(kuno_config.theme)
+    )
+    app.debug_enabled = debug
+    app.run()
+    print(SPLASH_LOGO)
+    return 0
 
 
 def _get_version() -> str:
@@ -70,43 +97,34 @@ def _get_version() -> str:
         return "development"
 
 
-def parse_args(argv: Sequence[str] | None = None) -> tuple[StartupConfig, bool]:
-    args = build_parser().parse_args(argv)
-    return StartupConfig(context=args.context, namespace=args.namespace), args.debug
+def _option(parsed: argparse.Namespace, name: str) -> object:
+    value: object = vars(parsed)[name]
+    return value
 
 
-def main(argv: Sequence[str] | None = None, config: KunoConfig | None = None) -> int:
-    kuno_config = config if config is not None else load_config()
-    cli_config, debug = parse_args(argv)
-    startup_config = merge_startup_config(kuno_config, cli_config)
-    terminal_palette = query_terminal_palette()
-    app = KunoApp(startup_config, kuno_config, terminal_palette=terminal_palette)
-    if debug:
-        app.debug_enabled = True
-        _start_debug_log()
-        _dblog("kuno started")
-        _dblog(f"config_path={kuno_config.path}")
-        _dblog(f"startup={startup_config}")
-        _dblog(f"theme={kuno_config.theme}")
-    app.run()
-    print(SPLASH_LOGO)
-    return 0
+def _unique_value(parser: argparse.ArgumentParser, values: object, option: str) -> str | None:
+    if not isinstance(values, list):
+        return None
+    unique = list(dict.fromkeys(item for item in values if isinstance(item, str)))
+    if len(unique) > 1:
+        conflicts = ", ".join(repr(value) for value in unique)
+        parser.error(f"conflicting values provided for {option}: {conflicts}")
+    if len(unique) == 0:
+        return None
+    return unique[0]
 
 
-DEBUG_LOG_PATH = Path("/tmp/kuno_debug.log")  # noqa: S108
+def _enable_debug_logging() -> logging.Logger:
+    logger = logging.getLogger(LOGGER_NAME)
+    logger.setLevel(logging.DEBUG)
+    if not any(isinstance(handler, logging.FileHandler) for handler in logger.handlers):
+        logger.addHandler(logging.FileHandler(DEBUG_LOG_PATH, mode="w", encoding="utf-8"))
+    return logger
 
 
-def _start_debug_log() -> None:
-    with DEBUG_LOG_PATH.open("w") as f:
-        f.write("=== kuno debug log ===\n")
+def _terminal_palette(theme: str) -> Palette | None:
+    if theme not in SYSTEM_THEMES:
+        return None
+    from kuno.system_theme import query_terminal_palette
 
-
-def _dblog(msg: str) -> None:
-    import time
-
-    ts = time.strftime("%H:%M:%S")
-    try:
-        with DEBUG_LOG_PATH.open("a") as f:
-            f.write(f"[{ts}] {msg}\n")
-    except Exception:  # noqa: S110
-        pass
+    return query_terminal_palette()
