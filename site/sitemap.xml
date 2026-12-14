@@ -13,4 +13,16 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://kuno.cadumagalhaes.dev/en/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://kuno.cadumagalhaes.dev/"/>
   </url>
+  <url>
+    <loc>https://kuno.cadumagalhaes.dev/changelog/</loc>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://kuno.cadumagalhaes.dev/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://kuno.cadumagalhaes.dev/en/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://kuno.cadumagalhaes.dev/changelog/"/>
+  </url>
+  <url>
+    <loc>https://kuno.cadumagalhaes.dev/en/changelog/</loc>
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://kuno.cadumagalhaes.dev/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://kuno.cadumagalhaes.dev/en/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://kuno.cadumagalhaes.dev/changelog/"/>
+  </url>
 </urlset>

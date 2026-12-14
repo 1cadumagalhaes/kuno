@@ -44,7 +44,7 @@ Open an issue using the feature request template. Describe:
 
 Releases are cut from a tag. The Release workflow checks that the tag matches `pyproject.toml` and the top `CHANGELOG.md` section, publishes to PyPI, and creates the GitHub Release from that changelog section.
 
-1. Add the release notes to `CHANGELOG.md` under a new `## [x.y.z] - YYYY-MM-DD` heading at the top.
+1. Add the release notes to `CHANGELOG.md` under a new `## [x.y.z] - YYYY-MM-DD` heading at the top, then run `make changelog-page` to rebuild `site/changelog/` and `site/en/changelog/` (`make check` fails when they are stale).
 2. Bump `version` in `pyproject.toml` and run `uv lock` to refresh `uv.lock`.
 3. Commit, tag `vX.Y.Z`, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 4. Watch the Release workflow create the GitHub Release titled `kuno vX.Y.Z`.

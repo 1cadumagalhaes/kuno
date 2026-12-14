@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f8f9fb">
+    <meta name="description" content="O que mudou em cada versão do Kuno, com as notas de lançamento publicadas no GitHub Releases.">
+    <title>Changelog · Kuno</title>
+    <link rel="icon" type="image/svg+xml" href="../assets/kuno-mark.svg">
+    <link rel="canonical" href="https://kuno.cadumagalhaes.dev/changelog/">
+    <link rel="alternate" hreflang="pt-BR" href="https://kuno.cadumagalhaes.dev/changelog/">
+    <link rel="alternate" hreflang="en" href="https://kuno.cadumagalhaes.dev/en/changelog/">
+    <link rel="alternate" hreflang="x-default" href="https://kuno.cadumagalhaes.dev/changelog/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Kuno">
+    <meta property="og:locale" content="pt_BR">
+    <meta property="og:locale:alternate" content="en">
+    <meta property="og:title" content="Changelog · Kuno">
+    <meta property="og:description" content="O que mudou em cada versão do Kuno, com as notas de lançamento publicadas no GitHub Releases.">
+    <meta property="og:url" content="https://kuno.cadumagalhaes.dev/changelog/">
+    <meta property="og:image" content="https://kuno.cadumagalhaes.dev/assets/og-pt.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Cartão do Kuno com a frase Seu cluster. Uma tecla. e uma captura da lista de pods no terminal">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Changelog · Kuno">
+    <meta name="twitter:description" content="O que mudou em cada versão do Kuno, com as notas de lançamento publicadas no GitHub Releases.">
+    <meta name="twitter:image" content="https://kuno.cadumagalhaes.dev/assets/og-pt.png">
+    <link rel="stylesheet" href="../styles.css">
+  </head>
+  <body>
+    <header class="site-header page-frame">
+      <a class="brand" href="../" aria-label="Kuno, início">
+        <img src="../assets/kuno-mark.svg" alt="" width="36" height="36">
+        <span>Kuno</span>
+      </a>
+      <nav aria-label="Navegação principal">
+        <a class="nav-section" href="../">Início</a>
+        <a class="nav-section" href="./" aria-current="page">Changelog</a>
+        <a class="nav-star" href="https://github.com/1cadumagalhaes/kuno" aria-label="Dar star no Kuno no GitHub">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.1l2.1 4.26 4.7.68-3.4 3.32.8 4.68L8 11.84l-4.2 2.2.8-4.68L1.2 6.04l4.7-.68z"/></svg>
+          <span>Star</span>
+        </a>
+        <a class="nav-github" href="https://github.com/1cadumagalhaes/kuno">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <a class="lang-switch" href="../en/changelog/" hreflang="en" lang="en" aria-label="Read this page in English">EN</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="changelog-page page-frame" aria-labelledby="changelog-title">
+        <div class="changelog-intro">
+          <h1 id="changelog-title">Changelog</h1>
+          <p>O que mudou em cada versão do Kuno. As notas vêm do CHANGELOG.md do repositório, o mesmo texto publicado em cada <a href="https://github.com/1cadumagalhaes/kuno/releases">GitHub Release</a>.</p>
+        </div>
+        <div class="changelog-list">
+        <article class="release" id="v0.3.0" aria-labelledby="release-0.3.0">
+          <header class="release-head">
+            <h2 id="release-0.3.0">v0.3.0</h2>
+            <time datetime="2026-12-14">2026-12-14</time>
+            <a href="https://github.com/1cadumagalhaes/kuno/releases/tag/v0.3.0">GitHub Release</a>
+          </header>
+          <div class="release-notes">
+            <h3>Highlights</h3>
+            <ul>
+              <li>Replaced the <code>kubernetes-asyncio</code> dependency with a native Kubernetes client (<code>aiohttp</code> + <code>orjson</code>) and an in-house kubeconfig loader. Every kubeconfig on the path is merged and cached by file mtime; exec credential plugins, client certificates, bearer tokens, proxies, and in-cluster service accounts are handled directly.</li>
+              <li>Added hidden namespaces: glob patterns in <code>[namespaces] hidden</code>, per-context overrides under <code>[namespaces.context_overrides.&quot;&lt;context&gt;&quot;]</code>, and <code>h</code> in the explorer to show them for the session.</li>
+              <li>Rebuilt the UI as the <code>kuno.ui</code> package: shared screen chrome with the status line and theme-aware breadcrumbs, a declarative per-view table registry, and cell-diffing table updates.</li>
+              <li>Config saves are now atomic (temporary file, then replace) and persist the namespaces section.</li>
+            </ul>
+            <h3>Theme and CLI</h3>
+            <ul>
+              <li>The terminal palette is read with one batched OSC query (foreground, background, and ANSI 0-15) instead of per-colour round trips.</li>
+              <li>Retired the <code>textual-ansi</code> theme name; it maps to <code>system</code>. <code>:theme</code> with no argument resets to the system theme and persists it.</li>
+              <li>Deferred app imports until after argument parsing, so <code>kuno --version</code> and <code>kuno --help</code> no longer load Textual.</li>
+              <li>Added the <code>:describe</code> command.</li>
+            </ul>
+            <h3>Internals</h3>
+            <ul>
+              <li>Cached state is serialized with <code>orjson</code>.</li>
+              <li>Added Kubernetes quantity parsers for CPU and memory use/request/limit formatting.</li>
+              <li>Replaced the shared table helper with <code>kuno.ui.table.TableSync</code>, including per-view column definitions and cell diffing.</li>
+              <li>Removed the deprecated v0.2 compatibility modules.</li>
+              <li>Broadened Ruff rules and enabled <code>ty check --error-on-warning</code> in <code>make check</code> and CI.</li>
+            </ul>
+            <h3>Verification</h3>
+            <ul>
+              <li>Ruff format/check, <code>ty check --error-on-warning</code>, and full test suite pass: <code>551 passed</code>.</li>
+            </ul>
+          </div>
+        </article>
+        <article class="release" id="v0.2.2" aria-labelledby="release-0.2.2">
+          <header class="release-head">
+            <h2 id="release-0.2.2">v0.2.2</h2>
+            <time datetime="2026-09-01">2026-09-01</time>
+            <a href="https://github.com/1cadumagalhaes/kuno/releases/tag/v0.2.2">GitHub Release</a>
+          </header>
+          <div class="release-notes">
+            <h3>Fixes</h3>
+            <ul>
+              <li>Recovered pooled kube clients after stale connections (idle timeout, network switch) instead of failing forever until restart.</li>
+              <li>Bounded Kubernetes API requests with a 60s total timeout so a dead network can no longer wedge the polling loop.</li>
+            </ul>
+            <h3>Verification</h3>
+            <ul>
+              <li>Ruff and full test suite pass: <code>193 passed</code>.</li>
+            </ul>
+          </div>
+        </article>
+        <article class="release" id="v0.2.1" aria-labelledby="release-0.2.1">
+          <header class="release-head">
+            <h2 id="release-0.2.1">v0.2.1</h2>
+            <time datetime="2026-08-28">2026-08-28</time>
+            <a href="https://github.com/1cadumagalhaes/kuno/releases/tag/v0.2.1">GitHub Release</a>
+          </header>
+          <div class="release-notes">
+            <h3>Fixes</h3>
+            <ul>
+              <li>Added <code>kuno --version</code> and <code>kuno -v</code> CLI flags.</li>
+              <li>Fixed release type-checking failures in table sorting.</li>
+              <li>Refreshed release validation and packaging metadata.</li>
+            </ul>
+            <h3>Verification</h3>
+            <ul>
+              <li>Ruff, ty, and full test suite pass: <code>193 passed</code>.</li>
+            </ul>
+          </div>
+        </article>
+        <article class="release" id="v0.2.0" aria-labelledby="release-0.2.0">
+          <header class="release-head">
+            <h2 id="release-0.2.0">v0.2.0</h2>
+            <time datetime="2026-08-28">2026-08-28</time>
+            <a href="https://github.com/1cadumagalhaes/kuno/releases/tag/v0.2.0">GitHub Release</a>
+          </header>
+          <div class="release-notes">
+            <h3>Highlights</h3>
+            <ul>
+              <li>Added persistent namespace memory per Kubernetes context.</li>
+              <li>Added a floating shortcut guide opened with <code>?</code>, including global, view-specific, command-palette, Logs, YAML, and detail-screen shortcuts.</li>
+              <li>Added separate log copy modes: <code>Y</code> copies rendered output and <code>Ctrl+C</code> copies raw output.</li>
+              <li>Added deployment workload logs from a selected pod with <code>Ctrl+L</code>.</li>
+              <li>Added structured formatting for workload logs with pod prefixes.</li>
+            </ul>
+            <h3>Kubernetes</h3>
+            <ul>
+              <li>Added detailed pod status reporting, including <code>OOMKilled</code> and <code>CrashLoopBackOff</code>.</li>
+              <li>Added cleanup commands for failed, succeeded, and evicted pods.</li>
+              <li>Improved Kubernetes client reuse and shutdown handling.</li>
+              <li>Fixed context-switch races affecting clear operations and refreshes.</li>
+              <li>Fixed namespace restoration when switching contexts.</li>
+              <li>Added fallback when a remembered namespace no longer exists.</li>
+            </ul>
+            <h3>Logs</h3>
+            <ul>
+              <li>Logs now begin streaming when the Logs screen opens.</li>
+              <li>Deployment workload logs load concurrently across pods.</li>
+              <li>Added structured/raw log display modes, parsing limits, and memoized parsing.</li>
+              <li>Preserved pod identity when formatting workload logs.</li>
+              <li>Simplified the Logs footer to show the most relevant actions.</li>
+            </ul>
+            <h3>Performance and UX</h3>
+            <ul>
+              <li>Deferred expensive third-party imports to improve startup time.</li>
+              <li>Optimized table row indexing and refresh behavior.</li>
+              <li>Preserved table state during sorting and reordering.</li>
+              <li>Reduced unnecessary detail-panel rendering.</li>
+              <li>Improved confirmation-dialog keyboard navigation.</li>
+              <li>Added regression coverage across client lifecycle, context switching, logs, Kubernetes resources, table synchronization, and UI behavior.</li>
+            </ul>
+            <h3>Commits Included</h3>
+            <ul>
+              <li><code>05d53fd</code> Reuse shared KubeClient per context and cache namespaces</li>
+              <li><code>0ec37f8</code> Start log streaming on mount so follow mode is active by default</li>
+              <li><code>ffd63ad</code> Remember the last namespace used per context</li>
+              <li><code>60ea689</code> Make confirmation dialog arrow keys move focus between buttons</li>
+              <li><code>964f2fc</code> Show detailed pod statuses</li>
+              <li><code>a306ac6</code> Add cleanup for failed, succeeded, and evicted pods</li>
+              <li><code>d9510c1</code> Memoize log parsing and enforce LogView max lines</li>
+              <li><code>7a9b8bd</code> Preserve TableSync on sort and reorder rows without clearing columns</li>
+              <li><code>c91339a</code> Defer heavy third-party imports to cut startup time</li>
+              <li><code>61b7e9e</code> Index rows by key, skip unchanged detail re-render, and copy highlighted line</li>
+              <li><code>4352156</code> Stabilize shared client and context switching</li>
+              <li><code>8afbffd</code> Split rendered and raw log copying</li>
+              <li><code>d7674ac</code> Size shortcut guide as a floating panel</li>
+              <li><code>848c9ad</code> Show active screen shortcuts</li>
+              <li><code>6e3e957</code> Trim Logs footer shortcuts</li>
+              <li><code>a8d1f8f</code> Format prefixed workload logs</li>
+              <li><code>aeefa8e</code> Parallelize deployment log loading</li>
+              <li><code>0fc7966</code> Open deployment logs from pods</li>
+            </ul>
+            <h3>Verification</h3>
+            <ul>
+              <li>Full test suite: <code>190 passed</code>.</li>
+            </ul>
+          </div>
+        </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer page-frame">
+      <a class="brand" href="../"><img src="../assets/kuno-mark.svg" alt="" width="32" height="32"><span>Kuno</span></a>
+      <p>Kubernetes open source, mais perto do terminal.</p>
+      <a href="#top">Voltar ao topo</a>
+    </footer>
+  </body>
+</html>

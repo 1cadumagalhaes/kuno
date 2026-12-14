@@ -57,6 +57,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, [tabindex="0"]:focus
 .site-header nav a { font-size: 15px; text-decoration: none; color: var(--muted); }
 .site-header nav a:hover, .site-footer a:hover { color: var(--blue); }
 .site-header nav .nav-github { color: var(--ink); font-weight: 650; }
+.site-header nav a[aria-current="page"] { color: var(--ink); font-weight: 650; }
 .site-header nav .nav-star {
   min-height: 38px;
   display: inline-flex;
@@ -294,6 +295,36 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0.1em 0.34em; border: 1p
 .site-footer { min-height: 108px; display: flex; align-items: center; justify-content: space-between; gap: 24px; border-top: 1px solid var(--line); }
 .site-footer p { color: var(--muted); font-size: 14px; }
 .site-footer > a:last-child { color: var(--muted); font-size: 14px; text-decoration: none; }
+
+.changelog-page { padding-block: 64px 110px; }
+.changelog-intro { max-width: 780px; margin-bottom: 58px; }
+.changelog-intro h1 { margin: 0 0 18px; font-family: var(--display); font-size: clamp(56px, 7.5vw, 92px); font-weight: 700; letter-spacing: -0.055em; line-height: 0.94; }
+.changelog-intro p { max-width: 640px; margin: 0; color: var(--muted); font-size: 18px; line-height: 1.6; }
+.changelog-intro a { color: var(--blue-dark); text-underline-offset: 3px; }
+.changelog-list { max-width: 920px; }
+.release { padding-block: 38px 44px; border-top: 1px solid var(--line); }
+.release:first-child { padding-top: 0; border-top: 0; }
+.release-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 22px; }
+.release-head h2 { margin: 0; font-family: var(--display); font-size: clamp(34px, 4vw, 46px); font-weight: 500; letter-spacing: -0.04em; line-height: 1; }
+.release-head time { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.release-head a { margin-left: auto; color: var(--blue-dark); font-size: 14px; text-underline-offset: 3px; }
+.release-notes h3 { margin: 26px 0 10px; color: var(--muted); font-size: 13px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; }
+.release-notes h3:first-child { margin-top: 0; }
+.release-notes ul { display: grid; gap: 9px; margin: 0; padding-left: 1.15em; }
+.release-notes li { max-width: 78ch; font-size: 16px; line-height: 1.55; }
+.release-notes li::marker { color: var(--line); }
+.release-notes code { padding: 0.12em 0.36em; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); font: 0.88em var(--mono); overflow-wrap: anywhere; }
+
+@media (max-width: 560px) {
+  .changelog-page { padding-block: 38px 72px; }
+  .changelog-intro { margin-bottom: 40px; }
+  .changelog-intro h1 { font-size: clamp(46px, 13vw, 62px); }
+  .changelog-intro p { font-size: 16px; }
+  .release { padding-block: 28px 34px; }
+  .release-head a { width: 100%; margin-left: 0; }
+  .release-notes h3 { font-size: 12px; }
+  .release-notes li { font-size: 15px; }
+}
 
 @keyframes screen-shutter { from { clip-path: inset(0 100% 0 0); transform: translateY(8px) rotate(-2deg); } to { clip-path: inset(0 0 0 0); transform: translateY(0) rotate(-2deg); } }
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,6 @@
 # GitHub Pages deployment
 
-`.github/workflows/pages.yml` deploys the static `site/` directory on pushes to `main` and on manual dispatch. It checks that the Portuguese and English page structures stay aligned, uploads `site/` as the Pages artifact, then deploys it. No build or generated files are needed.
+`.github/workflows/pages.yml` deploys the static `site/` directory on pushes to `main` and on manual dispatch. It checks that the Portuguese and English page structures stay aligned and that the generated changelog pages are current, uploads `site/` as the Pages artifact, then deploys it. No build runs at deploy time; the changelog pages are committed from `scripts/build_changelog_page.py`.
 
 ## Repository setup
 
@@ -8,11 +8,11 @@ In the repository, **Settings → Pages** has **Build and deployment → Source*
 
 `https://cadumagalhaes.dev/kuno/` (the old project-site path) redirects to `https://kuno.cadumagalhaes.dev/` at the domain/Cloudflare level.
 
-The expected URLs are `https://kuno.cadumagalhaes.dev/` (Portuguese) and `https://kuno.cadumagalhaes.dev/en/` (English). Canonical, `hreflang`, Open Graph, Twitter and sitemap URLs all use that host.
+The expected URLs are `https://kuno.cadumagalhaes.dev/` (Portuguese), `https://kuno.cadumagalhaes.dev/en/` (English), and the changelog at `https://kuno.cadumagalhaes.dev/changelog/` and `https://kuno.cadumagalhaes.dev/en/changelog/`. Canonical, `hreflang`, Open Graph, Twitter and sitemap URLs all use that host.
 
 ## Verify a deployment
 
-After enabling Pages, merge to `main` or run **Actions → Deploy GitHub Pages → Run workflow**. Confirm the run passes the parity check and deploy job, then open both URLs and check representative CSS, JS, SVG and PNG assets. The deploy job's `github-pages` environment URL is another useful check.
+Merge to `main` or run **Actions → Deploy GitHub Pages → Run workflow**. Confirm the run passes the parity check and deploy job, then open both URLs and check representative CSS, JS, SVG and PNG assets. The deploy job's `github-pages` environment URL is another useful check.
 
 ## Path-specific notes
 

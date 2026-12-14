@@ -1,5 +1,5 @@
 
-.PHONY: format format-check lint lint-check lint-unsafe typecheck test run pre-commit check og og-check dev-tools tui-check
+.PHONY: format format-check lint lint-check lint-unsafe typecheck test run pre-commit check og og-check changelog-page changelog-page-check dev-tools tui-check
 
 ARGS :=
 TU_VERSION ?= 1.6.1
@@ -47,6 +47,7 @@ check:
 	uv run ruff check .
 	uv run ty check --error-on-warning
 	uv run python scripts/changelog.py check
+	uv run python scripts/build_changelog_page.py --check
 	uv run pytest
 
 og:
@@ -54,6 +55,12 @@ og:
 
 og-check:
 	uv run --with cairosvg --with pillow python scripts/build_og_cards.py --check
+
+changelog-page:
+	uv run python scripts/build_changelog_page.py
+
+changelog-page-check:
+	uv run python scripts/build_changelog_page.py --check
 
 dev-tools:
 	uv run python scripts/install_tu.py --version $(TU_VERSION)

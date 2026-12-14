@@ -22,4 +22,5 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ty check --error-on-warning
       - run: uv run python scripts/changelog.py check
+      - run: uv run python scripts/build_changelog_page.py --check
       - run: uv run pytest

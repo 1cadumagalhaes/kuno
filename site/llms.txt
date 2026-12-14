@@ -11,7 +11,8 @@
 
 - [Landing page](https://kuno.cadumagalhaes.dev/): what the UI does, screenshots of the pod explorer, logs, YAML and events views, and the interactive demo.
 - [English landing page](https://kuno.cadumagalhaes.dev/en/)
-- [Changelog](https://github.com/1cadumagalhaes/kuno/blob/main/CHANGELOG.md)
+- [Changelog](https://kuno.cadumagalhaes.dev/changelog/): release notes for every version, also on the [English changelog page](https://kuno.cadumagalhaes.dev/en/changelog/).
+- [GitHub Releases](https://github.com/1cadumagalhaes/kuno/releases): tagged releases with the same notes.
 - [Source](https://github.com/1cadumagalhaes/kuno)
 
 ## Notes

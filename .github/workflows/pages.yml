@@ -26,6 +26,8 @@ jobs:
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
       - name: Check translated page structure
         run: python3 scripts/check_site_parity.py
+      - name: Check changelog page is current
+        run: python3 scripts/build_changelog_page.py --check
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
           path: site
