@@ -4,16 +4,12 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
 from typing import Any
 
 from rich.highlighter import Highlighter
 from rich.text import Text
 
-
-class LogMode(StrEnum):
-    RAW = "raw"
-    STRUCTURED = "structured"
+from kuno.models import LogMode
 
 
 @dataclass(slots=True)
