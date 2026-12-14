@@ -5,7 +5,7 @@ A terminal UI for Kubernetes, focused on the parts of cluster work that happen m
 ## Requirements
 
 - [uv](https://github.com/astral-sh/uv)
-- A valid kubeconfig
+- A valid kubeconfig (exec credential plugins, client certificates, bearer tokens, and proxies are supported)
 
 ## Install
 
@@ -52,9 +52,10 @@ kuno [-c CONTEXT] [-n NAMESPACE] [-d]
 
 | flag | description |
 |---|---|
-| `-c`, `--context` | Kubernetes context to use (overrides config default) |
+| `-c`, `--ctx`, `--context` | Kubernetes context to use (overrides config default) |
 | `-n`, `--ns`, `--namespace` | Namespace to use (overrides config default) |
 | `-d`, `--debug` | Write debug output to `/tmp/kuno_debug.log` |
+| `-v`, `--version` | Print the kuno version |
 
 ### Navigation
 
@@ -74,8 +75,11 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `y` | View **YAML** manifest |
 | `r` | **Refresh** current view |
 | `L` or `l` | Open **Logs** for selected resource |
+| `ctrl+l` | Open **workload logs** from the selected pod |
 | `C` | Jump to **Contexts** view |
 | `N` | Jump to **Namespaces** view |
+| `P` | Jump to **Pods** view |
+| `h` | Show / hide **hidden namespaces** |
 | `ctrl+d` | **Delete** selected resource (with confirmation) |
 | `ctrl+r` | **Restart** selected deployment/statefulset (with confirmation) |
 | `ctrl+x` | **Clear failed** pods in current namespace (with confirmation) |
@@ -107,19 +111,24 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `:restart` | rollout restart selected resource (with confirmation) |
 | `:clear-failed` / `:clear-succeeded` / `:clear-evicted` | delete all pods in a terminal state for the current namespace (with confirmation) |
 | `:info` / `:hide-info` | toggle the info side panel |
-| `:config` | open config screen |
-| `:theme [name]` | cycle or set theme |
+| `:config` | open the config screen |
+| `:theme [name]` | set theme, or reset to the system theme when unnamed |
+| `:about` / `:version` | show the about panel / print the version |
+| `:keys` | toggle the key hints footer |
+| `:back` / `:refresh` | go back / refresh the current view |
 | `:help` | show this command list |
 
 ### Logs Screen
 
 | Key | Action |
 |---|---|
-| `y` / `ctrl+c` | Copy text selection (if any) |
+| `y` / `ctrl+c` | Copy rendered output / raw output |
 | `d` | Open log detail panel |
 | `f` | Toggle follow mode |
 | `j` / `k` | Previous / next line |
-| `g` / `G` | Jump to top / bottom |
+| `page up` / `page down` | Previous / next page |
+| `g` / `G` (or `home` / `end`) | Jump to top / bottom |
+| `h` / `l` (or left / right) | Scroll horizontally |
 | `/` | Focus filter input |
 | `s` | Focus since (time) input |
 | `t` | Toggle timestamps |
@@ -127,13 +136,13 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `m` | Cycle display mode (raw / structured) |
 | `r` | Reload logs |
 | `ctrl+u` | Clear filter |
-| `n` / `N` | Cycle search matches |
 | `[` / `]` | Previous / next pod (workload views) |
+| `a` | Show all replicas (workload views) |
 | `ctrl+h` / `ctrl+l` | Previous / next container |
 
 ### Manifest / Describe Screens
 
-`/` toggles search. `[` and `]` jump between YAML keys at any nesting level.
+`/` toggles search and `n` / `N` cycle matches. `[` and `]` jump between YAML keys at any nesting level. `j` / `k` / `h` / `l` scroll and `g` / `G` jump to top or bottom. In the YAML view, `y` copies the manifest and `r` reloads it.
 
 ## Configuration
 
@@ -141,8 +150,7 @@ kuno reads from `~/.config/kuno/config.toml` on startup and writes back when you
 
 ```toml
 [ui]
-theme = "nord"
-yaml_theme = "monokai"
+theme = "system"
 
 [logs]
 wrap = false
@@ -153,9 +161,17 @@ tail_lines = 500
 [defaults]
 # context = "my-context"
 # namespace = "default"
+
+[namespaces]
+hidden = ["kube-system", "kube-public"]
+
+[namespaces.context_overrides."my-context"]
+hidden = ["default"]
 ```
 
-`theme` accepts any [Textual built-in theme](https://textual.textualize.io/guide/design/#themes). `yaml_theme` accepts any Pygments style name.
+`theme` accepts `system`, which derives the palette from the terminal itself, or any [Textual built-in theme](https://textual.textualize.io/guide/design/#themes) name. Inside the app, `:theme` with no name resets to `system`.
+
+`[namespaces] hidden` takes glob patterns for namespaces to leave out of the Namespaces view and the namespace picker; `h` in the Namespaces view shows them again for the session. `[namespaces.context_overrides."<context>"]` sets the list for one context, overriding the global one.
 
 kuno remembers the last namespace you used per context (stored in `~/.cache/kuno/state.json`), so switching back to a context restores the namespace you had selected.
 
@@ -166,7 +182,6 @@ uv sync
 make test
 make check   # format + lint + typecheck + tests
 make run     # run against current kubeconfig
-```
 
 To target a specific context or namespace during development:
 
