@@ -562,7 +562,7 @@ class LogsScreen(Screen[None]):
             LogMode.RAW: LogMode.STRUCTURED,
             LogMode.STRUCTURED: LogMode.RAW,
         }[self.mode]
-        self.kuno_config.log_mode = self.mode.value
+        self.kuno_config.log_mode = self.mode
         save_config(self.kuno_config)
         self._update_title()
         self._render_logs()
@@ -1585,7 +1585,7 @@ class ConfigScreen(Screen[None]):
         if self._config.theme == "textual-ansi":
             self._config.theme = "system"
         if log_mode_select.value is not Select.BLANK:
-            self._config.log_mode = str(log_mode_select.value)
+            self._config.log_mode = LogMode(str(log_mode_select.value))
         with suppress(ValueError):
             self._config.tail_lines = int(tail_input.value)
         self._config.wrap_logs = wrap_switch.value

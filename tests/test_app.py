@@ -1371,7 +1371,7 @@ async def test_logs_copy_copies_highlighted_line(monkeypatch) -> None:
     )
 
     app = KunoApp(StartupConfig(context="prod", namespace="payments"), show_splash=False)
-    app.kuno_config.log_mode = "structured"
+    app.kuno_config.log_mode = LogMode.STRUCTURED
     app.current_view = ExplorerView.CONTAINERS
     app.container_pod_name = "api-1"
 
