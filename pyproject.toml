@@ -1,6 +1,6 @@
 [project]
 name = "kuno"
-version = "0.2.2"
+version = "0.3.0"
 description = "A terminal UI for Kubernetes focused on fast operational workflows"
 readme = "README.md"
 license = "Apache-2.0"

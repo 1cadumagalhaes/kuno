@@ -105,7 +105,7 @@ def test_parse_args_rejects_conflicting_repeated_flags(
 
 
 def test_get_version_reads_the_installed_metadata() -> None:
-    assert cli._get_version() == "0.2.2"
+    assert cli._get_version() == "0.3.0"
 
 
 @pytest.mark.parametrize("flag", ["-v", "--version"])
@@ -116,7 +116,7 @@ def test_main_prints_the_version_and_exits(
         cli.main([flag], config=KunoConfig(path=tmp_path / "config.toml"))
 
     assert excinfo.value.code == 0
-    assert capsys.readouterr().out == "kuno 0.2.2\n"
+    assert capsys.readouterr().out == "kuno 0.3.0\n"
 
 
 def test_main_runs_the_app_with_the_merged_config(

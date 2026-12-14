@@ -59,5 +59,5 @@ def test_module_invocation_prints_the_version() -> None:
     )
 
     assert result.returncode == 0
-    assert result.stdout == "kuno 0.2.2\n"
+    assert result.stdout == "kuno 0.3.0\n"
     assert result.stderr == ""
