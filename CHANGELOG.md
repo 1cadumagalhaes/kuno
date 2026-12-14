@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.3.0] - 2026-12-14
+
+### Highlights
+
+- Replaced the `kubernetes-asyncio` dependency with a native Kubernetes client (`aiohttp` + `orjson`) and an in-house kubeconfig loader. Every kubeconfig on the path is merged and cached by file mtime; exec credential plugins, client certificates, bearer tokens, proxies, and in-cluster service accounts are handled directly.
+- Added hidden namespaces: glob patterns in `[namespaces] hidden`, per-context overrides under `[namespaces.context_overrides."<context>"]`, and `h` in the explorer to show them for the session.
+- Rebuilt the UI as the `kuno.ui` package: shared screen chrome with the status line and theme-aware breadcrumbs, a declarative per-view table registry, and cell-diffing table updates.
+- Config saves are now atomic (temporary file, then replace) and persist the namespaces section.
+
+### Theme and CLI
+
+- The terminal palette is read with one batched OSC query (foreground, background, and ANSI 0-15) instead of per-colour round trips.
+- Retired the `textual-ansi` theme name; it maps to `system`. `:theme` with no argument resets to the system theme and persists it.
+- Deferred app imports until after argument parsing, so `kuno --version` and `kuno --help` no longer load Textual.
+- Added the `:describe` command.
+
+### Internals
+
+- Cached state is serialized with `orjson`.
+- Added Kubernetes quantity parsers for CPU and memory use/request/limit formatting.
+- Replaced the shared table helper with `kuno.ui.table.TableSync`, including per-view column definitions and cell diffing.
+- Removed the deprecated v0.2 compatibility modules.
+- Broadened Ruff rules and enabled `ty check --error-on-warning` in `make check` and CI.
+
+### Verification
+
+- Ruff format/check, `ty check --error-on-warning`, and full test suite pass: `551 passed`.
+
 ## [0.2.2] - 2026-09-01
 
 ### Fixes
