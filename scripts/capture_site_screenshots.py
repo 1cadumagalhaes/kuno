@@ -148,7 +148,9 @@ async def fake_read_pod_logs(*_args: object, **_kwargs: object) -> str:
 
 
 async def fake_stream_pod_logs(*_args: object, **_kwargs: object) -> AsyncIterator[str]:
-    yield LOGS
+    """The follow stream starts at tail 0, so the fixture has no new lines to add."""
+    for line in ():  # pragma: no cover - empty async generator
+        yield line
 
 
 def _pin_status(screen: KunoScreen[object], extra: str = "") -> None:
