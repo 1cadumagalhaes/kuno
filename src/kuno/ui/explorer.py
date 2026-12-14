@@ -109,7 +109,7 @@ ConfirmAction: TypeAlias = DeleteConfirm | RestartConfirm | ClearPodsConfirm
 
 
 class ExplorerTable(DataTable[str | Text]):
-    def __init__(self, *, id: str) -> None:
+    def __init__(self, *, id: str) -> None:  # noqa: A002
         super().__init__(id=id)
         self.cursor_type = "row"
         self.zebra_stripes = True

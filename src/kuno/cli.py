@@ -79,7 +79,7 @@ def main(argv: Sequence[str] | None = None, config: KunoConfig | None = None) ->
             kuno_config.theme,
         )
 
-    from kuno.app import SPLASH_LOGO, KunoApp
+    from kuno.app import SPLASH_LOGO, KunoApp  # noqa: PLC0415
 
     app = KunoApp(
         startup_config, kuno_config, terminal_palette=_terminal_palette(kuno_config.theme)
@@ -125,6 +125,6 @@ def _enable_debug_logging() -> logging.Logger:
 def _terminal_palette(theme: str) -> Palette | None:
     if theme not in SYSTEM_THEMES:
         return None
-    from kuno.system_theme import query_terminal_palette
+    from kuno.system_theme import query_terminal_palette  # noqa: PLC0415
 
     return query_terminal_palette()

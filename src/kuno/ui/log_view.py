@@ -45,7 +45,7 @@ class LogView(ScrollView, can_focus=True, inherit_bindings=False):
         mode: LogMode = LogMode.RAW,
         wrap: bool = False,
         name: str | None = None,
-        id: str | None = None,
+        id: str | None = None,  # noqa: A002
         classes: str | None = None,
         disabled: bool = False,
     ) -> None:

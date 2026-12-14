@@ -27,7 +27,7 @@ lint-unsafe:
 	uv run ruff check --fix --unsafe-fixes .
 
 typecheck:
-	uv run ty check
+	uv run ty check --error-on-warning
 
 test:
 	uv run pytest
@@ -44,7 +44,7 @@ pre-commit:
 check:
 	uv run ruff format --check .
 	uv run ruff check .
-	uv run ty check
+	uv run ty check --error-on-warning
 	uv run pytest
 
 og:
