@@ -10,7 +10,11 @@ Thank you for your interest in contributing to Kuno!
 
 ## Development Setup
 
-TBD - will be updated once the project structure is established.
+1. Install [uv](https://docs.astral.sh/uv/)
+2. `uv sync`
+3. `make check` (format, lint, typecheck, changelog check, tests)
+
+Optional: `make dev-tools` installs the pinned [terminal-use](https://github.com/flipbit03/terminal-use) (`tu`) binary for real-terminal UI checks (`make tui-check`).
 
 ## How to Contribute
 

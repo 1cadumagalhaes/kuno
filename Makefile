@@ -1,7 +1,8 @@
 
-.PHONY: format format-check lint lint-check lint-unsafe typecheck test run pre-commit check og og-check
+.PHONY: format format-check lint lint-check lint-unsafe typecheck test run pre-commit check og og-check dev-tools tui-check
 
 ARGS :=
+TU_VERSION ?= 1.6.1
 
 ifdef CTX
 ARGS += --context $(CTX)
@@ -53,3 +54,9 @@ og:
 
 og-check:
 	uv run --with cairosvg --with pillow python scripts/build_og_cards.py --check
+
+dev-tools:
+	uv run python scripts/install_tu.py --version $(TU_VERSION)
+
+tui-check:
+	uv run python scripts/check_tui_terminal.py
