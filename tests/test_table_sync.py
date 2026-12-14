@@ -1,107 +1,264 @@
-"""Tests for TableSync."""
+"""Tests for TableSync's cell-level diffing."""
 
-import pytest
-from textual.app import App
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.coordinate import Coordinate
 from textual.widgets import DataTable
+from typing_extensions import override
 
-from kuno.table_sync import ColumnDef, TableSync
+from kuno.ui.table import CellSpec, ColumnDef, TableSync, cell_to_renderable
+
+if TYPE_CHECKING:
+    import pytest
 
 
-class SyncApp(App[None]):
-    def compose(self):
-        yield DataTable(id="t")
+@dataclass(frozen=True)
+class Row:
+    """One table row for the sync tests."""
+
+    name: str
+    ready: str
+    status: str
 
 
-@pytest.mark.asyncio
-async def test_sync_adds_and_removes():
-    app = SyncApp()
-    async with app.run_test():
-        table = app.query_one("#t", DataTable)
-        sync = TableSync(table)
-        sync.setup_columns(
-            name_width=20,
-            columns=[
-                ColumnDef("Ready", 6, "ready", lambda p: p["ready"]),
-                ColumnDef("Status", 10, "status", lambda p: p["status"]),
-            ],
-            name_extractor=lambda p: p["name"],
-        )
+class Table(DataTable[str | Text]):
+    """A concrete DataTable, so queries need no type argument."""
 
-        items = [
-            {"name": "pod-a", "ready": "1/1", "status": "Running"},
-            {"name": "pod-b", "ready": "0/1", "status": "Pending"},
+
+class TableApp(App[None]):
+    """Host app for a single table."""
+
+    @override
+    def compose(self) -> ComposeResult:
+        yield Table(id="table")
+
+
+def _name_cell(row: Row) -> CellSpec:
+    return (row.name, "bold")
+
+
+def _plain_name_cell(row: Row) -> CellSpec:
+    return row.name
+
+
+def _ready_cell(row: Row) -> CellSpec:
+    return (row.ready, "green")
+
+
+def _status_cell(row: Row) -> CellSpec:
+    return row.status
+
+
+def _columns() -> list[ColumnDef[Row]]:
+    return [
+        ColumnDef[Row]("Ready", 6, "ready", _ready_cell),
+        ColumnDef[Row]("Status", 10, "status", _status_cell),
+    ]
+
+
+_ROWS = [
+    Row("pod-a", "1/1", "Running"),
+    Row("pod-b", "0/1", "Pending"),
+    Row("pod-c", "1/1", "Running"),
+]
+
+
+def _key(row: Row) -> str:
+    return row.name
+
+
+def _spy_updates(monkeypatch: pytest.MonkeyPatch, table: Table) -> list[Coordinate]:
+    coordinates: list[Coordinate] = []
+    original = table.update_cell_at
+
+    def spy(coordinate: Coordinate, value: str | Text, *, update_width: bool = False) -> None:
+        coordinates.append(coordinate)
+        original(coordinate, value, update_width=update_width)
+
+    monkeypatch.setattr(table, "update_cell_at", spy)
+    return coordinates
+
+
+def test_cell_to_renderable_wraps_tuples_in_styled_text() -> None:
+    assert cell_to_renderable("plain") == "plain"
+
+    styled = cell_to_renderable(("ready", "green"))
+
+    assert isinstance(styled, Text)
+    assert styled.plain == "ready"
+    assert styled.style == "green"
+
+
+async def test_setup_columns_builds_the_name_column_first() -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+
+        sync.setup_columns(name_width=20, columns=_columns(), name_extractor=_name_cell)
+        await pilot.pause()
+
+        assert list(table.columns) == ["name", "ready", "status"]
+        columns = list(table.columns.values())
+        assert [column.label.plain for column in columns] == ["Name", "Ready", "Status"]
+        assert [column.width for column in columns] == [20, 6, 10]
+
+
+async def test_sync_rewrites_no_cells_when_styled_tuples_are_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        sync.setup_columns(name_width=20, columns=_columns(), name_extractor=_name_cell)
+        coordinates = _spy_updates(monkeypatch, table)
+
+        assert sync.sync(_ROWS, key_fn=_key, pending=set()) is None
+        await pilot.pause()
+        coordinates.clear()
+
+        assert sync.sync(_ROWS, key_fn=_key, pending=set()) is None
+        await pilot.pause()
+
+        assert coordinates == []
+        assert table.row_count == 3
+
+
+async def test_sync_redraws_only_the_cell_that_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        sync.setup_columns(name_width=20, columns=_columns(), name_extractor=_name_cell)
+        sync.sync(_ROWS, key_fn=_key, pending=set())
+        coordinates = _spy_updates(monkeypatch, table)
+        changed = [
+            Row("pod-a", "1/1", "Running"),
+            Row("pod-b", "1/1", "Pending"),
+            Row("pod-c", "1/1", "Running"),
         ]
-        removed = sync.sync(items, key_fn=lambda p: p["name"], pending=set())
-        assert removed is None
-        assert table.row_count == 2
 
-        # Update pod-b status, remove pod-a
-        items = [{"name": "pod-b", "ready": "1/1", "status": "Running"}]
-        removed = sync.sync(items, key_fn=lambda p: p["name"], pending=set())
+        assert sync.sync(changed, key_fn=_key, pending=set()) is None
+        await pilot.pause()
+
+        assert coordinates == [Coordinate(1, 1)]
+        ready_cell = table.get_row_at(1)[1]
+        assert isinstance(ready_cell, Text)
+        assert ready_cell.plain == "1/1"
+        assert ready_cell.style == "green"
+
+
+async def test_sync_reorders_rows_without_touching_cells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        sync.setup_columns(name_width=20, columns=_columns(), name_extractor=_name_cell)
+        sync.sync(_ROWS, key_fn=_key, pending=set())
+        coordinates = _spy_updates(monkeypatch, table)
+
+        assert sync.sync(list(reversed(_ROWS)), key_fn=_key, pending=set()) is None
+        await pilot.pause()
+
+        assert coordinates == []
+        assert table.row_count == 3
+        assert list(table.columns) == ["name", "ready", "status"]
+        assert [str(table.get_row_at(index)[0]) for index in range(3)] == [
+            "pod-c",
+            "pod-b",
+            "pod-a",
+        ]
+
+
+async def test_sync_marks_pending_rows_as_deleting_and_keeps_their_style(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        sync.setup_columns(name_width=20, columns=_columns(), name_extractor=_name_cell)
+        sync.sync(_ROWS, key_fn=_key, pending=set())
+        coordinates = _spy_updates(monkeypatch, table)
+
+        sync.sync(_ROWS, key_fn=_key, pending={"pod-a"})
+        await pilot.pause()
+
+        name_cell = table.get_row_at(0)[0]
+        assert isinstance(name_cell, Text)
+        assert name_cell.plain == "pod-a (deleting)"
+        assert name_cell.style == "bold"
+        assert coordinates == [Coordinate(0, 0)]
+
+        coordinates.clear()
+        sync.sync(_ROWS, key_fn=_key, pending={"pod-a"})
+        await pilot.pause()
+        assert coordinates == []
+
+        sync.sync(_ROWS, key_fn=_key, pending=set())
+        await pilot.pause()
+
+        assert coordinates == [Coordinate(0, 0)]
+        cleared = table.get_row_at(0)[0]
+        assert isinstance(cleared, Text)
+        assert cleared.plain == "pod-a"
+        assert cleared.style == "bold"
+
+
+async def test_sync_marks_pending_rows_without_style_as_plain_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        sync.setup_columns(name_width=20, columns=_columns(), name_extractor=_plain_name_cell)
+        sync.sync(_ROWS, key_fn=_key, pending=set())
+        coordinates = _spy_updates(monkeypatch, table)
+
+        sync.sync(_ROWS, key_fn=_key, pending={"pod-b"})
+        await pilot.pause()
+
+        assert table.get_row_at(1)[0] == "pod-b (deleting)"
+        assert coordinates == [Coordinate(1, 0)]
+
+
+async def test_sync_reports_the_first_removed_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        sync.setup_columns(name_width=20, columns=_columns(), name_extractor=_name_cell)
+        sync.sync(_ROWS, key_fn=_key, pending=set())
+        coordinates = _spy_updates(monkeypatch, table)
+
+        removed = sync.sync(_ROWS[1:], key_fn=_key, pending=set())
+        await pilot.pause()
+
         assert removed == "pod-a"
+        assert coordinates == []
+        assert table.row_count == 2
+        assert str(table.get_row_at(0)[0]) == "pod-b"
+
+
+async def test_sync_drops_duplicate_keys() -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        sync.setup_columns(name_width=20, columns=_columns(), name_extractor=_name_cell)
+
+        sync.sync([_ROWS[0], _ROWS[0]], key_fn=_key, pending=set())
+        await pilot.pause()
+
         assert table.row_count == 1
-        # Cell should be updated
-        row = table.get_row_at(0)
-        assert "Running" in str(row)
-
-
-@pytest.mark.asyncio
-async def test_sync_preserves_cursor():
-    app = SyncApp()
-    async with app.run_test():
-        table = app.query_one("#t", DataTable)
-        sync = TableSync(table)
-        sync.setup_columns(
-            name_width=20,
-            columns=[ColumnDef("Ready", 6, "ready", lambda p: p["ready"])],
-            name_extractor=lambda p: p["name"],
-        )
-
-        items = [
-            {"name": "pod-a", "ready": "1/1"},
-            {"name": "pod-b", "ready": "1/1"},
-        ]
-        sync.sync(items, key_fn=lambda p: p["name"], pending=set())
-        table.move_cursor(row=1)
-
-        # Update without clearing — cursor should stay
-        items = [
-            {"name": "pod-a", "ready": "1/1"},
-            {"name": "pod-b", "ready": "0/1"},
-        ]
-        sync.sync(items, key_fn=lambda p: p["name"], pending=set())
-        assert table.cursor_row == 1
-
-
-@pytest.mark.asyncio
-async def test_sync_reorders_rows_without_clearing_columns():
-    app = SyncApp()
-    async with app.run_test():
-        table = app.query_one("#t", DataTable)
-        sync = TableSync(table)
-        sync.setup_columns(
-            name_width=20,
-            columns=[ColumnDef("Ready", 6, "ready", lambda p: p["ready"])],
-            name_extractor=lambda p: p["name"],
-        )
-
-        items = [
-            {"name": "pod-a", "ready": "1/1"},
-            {"name": "pod-b", "ready": "1/1"},
-            {"name": "pod-c", "ready": "1/1"},
-        ]
-        sync.sync(items, key_fn=lambda p: p["name"], pending=set())
-        assert table.row_count == 3
-        assert len(table.columns) == 2  # Name + Ready
-
-        # Reverse the order — rows should reorder, columns stay intact
-        items = [
-            {"name": "pod-c", "ready": "1/1"},
-            {"name": "pod-b", "ready": "1/1"},
-            {"name": "pod-a", "ready": "1/1"},
-        ]
-        sync.sync(items, key_fn=lambda p: p["name"], pending=set())
-        assert table.row_count == 3
-        assert len(table.columns) == 2
-        assert table.get_row_at(0)[0] == "pod-c"
-        assert table.get_row_at(2)[0] == "pod-a"
