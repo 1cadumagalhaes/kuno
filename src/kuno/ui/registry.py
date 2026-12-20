@@ -21,7 +21,17 @@ if TYPE_CHECKING:
 View = models.ExplorerView
 
 Capability: TypeAlias = Literal[
-    "delete", "restart", "logs", "describe", "yaml", "events", "toggle_hidden", "trigger", "suspend"
+    "delete",
+    "restart",
+    "logs",
+    "describe",
+    "yaml",
+    "events",
+    "toggle_hidden",
+    "trigger",
+    "suspend",
+    "shell",
+    "portforward",
 ]
 SortKey: TypeAlias = Callable[[models.ResourceRow], int | str]
 RowT = TypeVar("RowT")
@@ -193,11 +203,15 @@ def _default_key(row: models.ResourceRow) -> str:
 
 
 _NO_CAPS: Caps = frozenset()
-_PODS_CAP: Caps = frozenset({"delete", "logs", "describe", "yaml", "events"})
-_CONTAINERS_CAP: Caps = frozenset({"logs", "describe"})
+_PODS_CAP: Caps = frozenset(
+    {"delete", "logs", "describe", "yaml", "events", "shell", "portforward"}
+)
+_CONTAINERS_CAP: Caps = frozenset({"logs", "describe", "shell"})
 _CRDS_CAP: Caps = frozenset({"describe", "yaml"})
 _NAMESPACES_CAP: Caps = frozenset({"toggle_hidden"})
 _READ_CAPS: Caps = frozenset({"delete", "describe", "yaml", "events"})
+_SERVICES_CAP: Caps = _READ_CAPS | frozenset[Capability]({"portforward"})
+_PORTFORWARDS_CAP: Caps = frozenset({"delete"})
 _WORKLOAD_CAP: Caps = frozenset({"delete", "restart", "logs", "describe", "yaml", "events"})
 _JOB_CAP: Caps = frozenset({"delete", "logs", "describe", "yaml", "events"})
 _CRONJOBS_CAP: Caps = frozenset({"delete", "describe", "yaml", "events", "trigger", "suspend"})
@@ -206,6 +220,7 @@ _CLUSTER_READ_CAPS: Caps = frozenset({"describe", "yaml"})
 _SINGULARS: Mapping[models.ExplorerView, str] = {
     models.ExplorerView.INGRESSES: "ingress",
     models.ExplorerView.STORAGECLASSES: "storageclass",
+    models.ExplorerView.PORTFORWARDS: "port-forward",
 }
 _TITLES: Mapping[models.ExplorerView, str] = {
     models.ExplorerView.CONFIGMAPS: "ConfigMaps",
@@ -224,6 +239,7 @@ _TITLES: Mapping[models.ExplorerView, str] = {
     models.ExplorerView.CLUSTERROLES: "ClusterRoles",
     models.ExplorerView.ROLEBINDINGS: "RoleBindings",
     models.ExplorerView.CLUSTERROLEBINDINGS: "ClusterRoleBindings",
+    models.ExplorerView.PORTFORWARDS: "Port-Forwards",
 }
 _INFO_TITLES: Mapping[models.ExplorerView, str] = {
     models.ExplorerView.CONFIGMAPS: "ConfigMap Info",
@@ -242,6 +258,7 @@ _INFO_TITLES: Mapping[models.ExplorerView, str] = {
     models.ExplorerView.CLUSTERROLES: "ClusterRole Info",
     models.ExplorerView.ROLEBINDINGS: "RoleBinding Info",
     models.ExplorerView.CLUSTERROLEBINDINGS: "ClusterRoleBinding Info",
+    models.ExplorerView.PORTFORWARDS: "Port-Forward Info",
 }
 
 _POD_COLUMNS: tuple[ColumnSpec[models.PodRow], ...] = (
@@ -535,6 +552,47 @@ _ROLEBINDING_COLUMNS: tuple[ColumnSpec[models.RoleBindingRow], ...] = (
     ("Subjects", "subjects", lambda r: _cut(r.subjects, 22), None),
     ("Age", "age", lambda r: _age(r.age_seconds), lambda r: _secs(r.age_seconds)),
 )
+
+
+def _pf_name(row: models.PortForwardRow) -> CellSpec:
+    return _cut(row.name, 22)
+
+
+def _pf_key(row: models.ResourceRow) -> str:
+    return _as(row, models.PortForwardRow).tunnel_id
+
+
+_PF_STATUS_STYLES: Mapping[str, str] = {
+    "Active": "green",
+    "Starting": "yellow",
+    "Error": ERROR_STYLE,
+    "Stopped": FADE_STYLE,
+}
+
+
+def _pf_status(row: models.PortForwardRow) -> CellSpec:
+    return _tint(row.status, _PF_STATUS_STYLES.get(row.status, ""))
+
+
+def _pf_ports(row: models.PortForwardRow) -> CellSpec:
+    local = str(row.local_port) if row.local_port else "auto"
+    if row.address == "127.0.0.1":
+        return f"{local} -> {row.remote_port}"
+    return f"{row.address}:{local} -> {row.remote_port}"
+
+
+_PORTFORWARD_COLUMNS: tuple[ColumnSpec[models.PortForwardRow], ...] = (
+    (
+        "Namespace",
+        "namespace",
+        lambda r: _cut(r.namespace or "-", 14),
+        lambda r: (r.namespace or "").lower(),
+    ),
+    ("Ports", "ports", _pf_ports, None),
+    ("Status", "status", _pf_status, lambda r: r.status),
+    ("Age", "age", lambda r: _age(r.age_seconds), lambda r: _secs(r.age_seconds)),
+)
+
 _CLUSTERROLEBINDING_COLUMNS: tuple[ColumnSpec[models.ClusterRoleBindingRow], ...] = (
     ("Role", "role", lambda r: _cut(r.role_ref, 26), None),
     ("Subjects", "subjects", lambda r: _cut(r.subjects, 22), None),
@@ -599,7 +657,7 @@ VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
     View.STATEFULSETS: _build(
         View.STATEFULSETS, _WORKLOAD_CAP, models.StatefulSetRow, _STATEFULSET_COLUMNS
     ),
-    View.SERVICES: _build(View.SERVICES, _READ_CAPS, models.ServiceRow, _SERVICE_COLUMNS),
+    View.SERVICES: _build(View.SERVICES, _SERVICES_CAP, models.ServiceRow, _SERVICE_COLUMNS),
     View.PVC: _build(View.PVC, _READ_CAPS, models.PvcRow, _PVC_COLUMNS),
     View.SECRETS: _build(View.SECRETS, _READ_CAPS, models.SecretRow, _SECRET_COLUMNS),
     View.CONFIGMAPS: _build(View.CONFIGMAPS, _READ_CAPS, models.ConfigMapRow, _CONFIGMAP_COLUMNS),
@@ -675,6 +733,15 @@ VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
         _CLUSTER_READ_CAPS,
         models.ClusterRoleBindingRow,
         _CLUSTERROLEBINDING_COLUMNS,
+    ),
+    View.PORTFORWARDS: _build(
+        View.PORTFORWARDS,
+        _PORTFORWARDS_CAP,
+        models.PortForwardRow,
+        _PORTFORWARD_COLUMNS,
+        name_cell=_pf_name,
+        key_fn=_pf_key,
+        name_width=22,
     ),
 }
 

@@ -63,6 +63,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable mutating actions",
     )
     parser.add_argument(
+        "--kubeconfig",
+        dest="kubeconfigs",
+        action="append",
+        metavar="PATH",
+        help="Path to the kubeconfig file to use",
+    )
+    parser.add_argument(
         "-d",
         "--debug",
         action="store_true",
@@ -76,6 +83,7 @@ def parse_args(argv: Sequence[str] | None = None) -> tuple[StartupConfig, bool]:
     parsed = parser.parse_args(argv)
     context = _unique_value(parser, _option(parsed, "contexts"), "context")
     namespace = _unique_value(parser, _option(parsed, "namespaces"), "namespace")
+    kubeconfig = _unique_value(parser, _option(parsed, "kubeconfigs"), "kubeconfig")
     all_namespaces = _option(parsed, "all_namespaces") is True
     read_only = _option(parsed, "read_only") is True
     debug = _option(parsed, "debug")
@@ -85,6 +93,7 @@ def parse_args(argv: Sequence[str] | None = None) -> tuple[StartupConfig, bool]:
             namespace=namespace,
             all_namespaces=all_namespaces,
             read_only=read_only,
+            kubeconfig=kubeconfig,
         ),
         debug is True,
     )

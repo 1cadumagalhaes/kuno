@@ -39,6 +39,7 @@ class ExplorerView(StrEnum):
     CLUSTERROLES = "clusterroles"
     ROLEBINDINGS = "rolebindings"
     CLUSTERROLEBINDINGS = "clusterrolebindings"
+    PORTFORWARDS = "portforwards"
 
 
 ViewId: TypeAlias = ExplorerView | str
@@ -58,6 +59,22 @@ class StartupConfig:
     namespace: str | None = None
     all_namespaces: bool = False
     read_only: bool = False
+    kubeconfig: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PortSpec:
+    port: int
+    protocol: str = "TCP"
+    name: str = ""
+    container: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PortForwardRequest:
+    local_port: int
+    remote_port: int
+    address: str = "127.0.0.1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,6 +456,21 @@ class ClusterRoleBindingRow:
 
 
 @dataclass(frozen=True, slots=True)
+class PortForwardRow:
+    tunnel_id: str
+    name: str
+    context: str
+    address: str
+    local_port: int
+    remote_port: int
+    status: str
+    age_seconds: int | None
+    error: str = ""
+    namespace: str = ""
+    kind: Literal["portforward"] = "portforward"
+
+
+@dataclass(frozen=True, slots=True)
 class CustomRow:
     name: str
     kind: str
@@ -480,6 +512,7 @@ ResourceRow: TypeAlias = (
     | ClusterRoleRow
     | RoleBindingRow
     | ClusterRoleBindingRow
+    | PortForwardRow
 )
 
 

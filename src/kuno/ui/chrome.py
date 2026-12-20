@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from kuno.config import KunoConfig
     from kuno.k8s.client import KubeClient
+    from kuno.k8s.kubectl import PortForwardManager
     from kuno.models import StartupConfig
     from kuno.state import KunoState
 
@@ -35,6 +36,7 @@ class KunoAppProtocol(Protocol):
     state: KunoState
     available_contexts: list[str]
     available_namespaces: list[str]
+    port_forwards: PortForwardManager
 
     def client(self, context: str) -> KubeClient: ...
 
@@ -55,7 +57,10 @@ def format_status_text(app: KunoAppProtocol) -> str:
     namespace = "all" if startup_config.all_namespaces else (startup_config.namespace or "auto")
     now = datetime.now().astimezone().strftime("%H:%M")
     badge = "\u2b22 kuno [RO]" if app.is_read_only() else "\u2b22 kuno"
-    return f"{badge} \u2502 ctx: {context} \u2502 ns: {namespace} \u2502 {now}"
+    pf_segment = (
+        f" \u2502 pf: {pf_count}" if (pf_count := app.port_forwards.active_count()) > 0 else ""
+    )
+    return f"{badge} \u2502 ctx: {context} \u2502 ns: {namespace}{pf_segment} \u2502 {now}"
 
 
 class KunoScreen(Screen[ResultT], Generic[ResultT]):

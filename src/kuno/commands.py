@@ -21,6 +21,7 @@ SimpleAction: TypeAlias = Literal[
     "events",
     "delete",
     "restart",
+    "shell",
     "config",
     "back",
     "refresh",
@@ -251,6 +252,12 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec("pods", "List pods", _fixed(SwitchViewCmd(ExplorerView.PODS))),
     CommandSpec(
+        "portforwards",
+        "List active port-forwards",
+        _fixed(SwitchViewCmd(ExplorerView.PORTFORWARDS)),
+        aliases=("pf", "portforward"),
+    ),
+    CommandSpec(
         "pv",
         "List persistent volumes",
         _fixed(SwitchViewCmd(ExplorerView.PV)),
@@ -287,6 +294,12 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec(
         "services", "List services", _fixed(SwitchViewCmd(ExplorerView.SERVICES)), aliases=("svc",)
+    ),
+    CommandSpec(
+        "shell",
+        "Open an interactive shell in the selected pod",
+        _fixed(SimpleCmd("shell")),
+        aliases=("exec",),
     ),
     CommandSpec(
         "statefulsets",

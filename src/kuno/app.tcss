@@ -70,6 +70,32 @@ Screen { background: $background; }
 #confirm-title { text-style: bold; }
 #confirm-actions { height: auto; margin-top: 1; }
 
+ContainerPickerScreen, PortForwardScreen { align: center middle; background: transparent; }
+#container-picker-dialog {
+    background: $surface;
+    border: round $primary;
+    height: auto;
+    max-height: 20;
+    padding: 1 2;
+    width: 56;
+}
+#container-picker-title { text-style: bold; }
+#container-picker-hint { color: $text-muted; margin-bottom: 1; }
+#container-picker-list { height: auto; max-height: 12; }
+
+#pf-dialog {
+    background: $surface;
+    border: round $primary;
+    height: auto;
+    padding: 1 2;
+    width: 64;
+}
+#pf-title { text-style: bold; }
+#pf-hint, #pf-namespace { color: $text-muted; margin-bottom: 1; }
+#pf-error { color: $error; height: auto; margin-top: 1; }
+#pf-actions { height: auto; margin-top: 1; }
+#pf-dialog Input { width: 1fr; }
+
 /* Viewers: logs, manifest, describe and events share the same bar and panels. */
 LogsScreen { layout: vertical; }
 

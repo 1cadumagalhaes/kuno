@@ -10,6 +10,7 @@ from textual.app import App
 from textual.widgets import Static
 
 from kuno.config import KunoConfig
+from kuno.k8s.kubectl import PortForwardManager
 from kuno.k8s.resources import CORE_API
 from kuno.models import PodSource, StartupConfig
 from kuno.state import KunoState
@@ -46,6 +47,7 @@ class _LogsHostApp(App[None]):
         self.state = KunoState(path=tmp_path / "state.json")
         self.available_contexts = ["prod"]
         self.available_namespaces = ["payments"]
+        self.port_forwards = PortForwardManager()
         self._fake_client = fake_client
         self._source = source
 

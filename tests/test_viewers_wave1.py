@@ -13,6 +13,7 @@ from textual.coordinate import Coordinate
 from textual.widgets import DataTable, Static
 from typing_extensions import override
 
+from kuno.k8s.kubectl import PortForwardManager
 from kuno.models import StartupConfig
 from kuno.ui.viewer import (
     _MASK,
@@ -35,6 +36,7 @@ class _ViewerTestApp(App[None]):
         self._initial_screen = initial_screen
         self.startup_config = StartupConfig(context="dev", namespace="default")
         self.resolved_startup_config: StartupConfig | None = self.startup_config
+        self.port_forwards = PortForwardManager()
         self.copied: list[str] = []
         self.notifications: list[tuple[str, str]] = []
 

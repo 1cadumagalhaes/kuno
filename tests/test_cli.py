@@ -38,6 +38,7 @@ def test_build_parser_declares_the_program_and_every_flag() -> None:
         "--all-namespaces",
         "--readonly",
         "--read-only",
+        "--kubeconfig",
         "-d",
         "--debug",
     }
@@ -65,6 +66,7 @@ def test_build_parser_declares_the_program_and_every_flag() -> None:
             ["-A", "--read-only"],
             StartupConfig(all_namespaces=True, read_only=True),
         ),
+        (["--kubeconfig", "/tmp/kc"], StartupConfig(kubeconfig="/tmp/kc")),  # noqa: S108
     ],
 )
 def test_parse_args_supports_every_alias(argv: list[str], expected: StartupConfig) -> None:
@@ -83,9 +85,24 @@ def test_parse_args_enables_debugging(flag: str) -> None:
 
 
 def test_parse_args_dedupes_repeated_identical_flags() -> None:
-    config, debug = cli.parse_args(["-c", "prod", "--context", "prod", "-n", "a", "--ns", "a"])
+    config, debug = cli.parse_args(
+        [
+            "-c",
+            "prod",
+            "--context",
+            "prod",
+            "-n",
+            "a",
+            "--ns",
+            "a",
+            "--kubeconfig",
+            "/tmp/kc",  # noqa: S108
+            "--kubeconfig",
+            "/tmp/kc",  # noqa: S108
+        ]
+    )
 
-    assert config == StartupConfig(context="prod", namespace="a")
+    assert config == StartupConfig(context="prod", namespace="a", kubeconfig="/tmp/kc")  # noqa: S108
     assert debug is False
 
 
@@ -103,6 +120,10 @@ def test_parse_args_dedupes_repeated_identical_flags() -> None:
         (
             ["-c", "a", "-c", "b", "-c", "a"],
             "conflicting values provided for context: 'a', 'b'",
+        ),
+        (
+            ["--kubeconfig", "/tmp/kc1", "--kubeconfig", "/tmp/kc2"],  # noqa: S108
+            "conflicting values provided for kubeconfig: '/tmp/kc1', '/tmp/kc2'",
         ),
     ],
 )

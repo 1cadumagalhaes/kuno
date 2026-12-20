@@ -79,6 +79,7 @@ from kuno.models import (
     NodeRow,
     PdbRow,
     PodRow,
+    PortForwardRow,
     PvcRow,
     PvRow,
     ReplicaSetRow,
@@ -855,11 +856,12 @@ async def list_resources(
     container_pod_name: str | None = None,
     label_selector: str | None = None,
     field_selector: str | None = None,
+    config_file: str | None = None,
 ) -> ListResult[ResourceRow]:
     """List one explorer view for a namespace (or all namespaces when ``None``)."""
     if view == ExplorerView.CONTEXTS:
         contexts: list[ResourceRow] = []
-        contexts.extend(load_context_summaries())
+        contexts.extend(load_context_summaries(config_file))
         return ListResult(items=contexts, resource_version="")
     spec = resource_spec(view)
     if view == ExplorerView.CONTAINERS:
@@ -1460,6 +1462,8 @@ def _special_detail_fields(row: ResourceRow) -> list[tuple[str, str]] | None:
             return cluster_detail_fields(row)
         case CustomRow():
             return list(row.details) or [("kind", row.kind)]
+        case ContextRow():
+            return _context_fields(row)
         case _:
             return None
 
@@ -1547,10 +1551,26 @@ def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
                 ("scope", row.scope),
                 ("age", format_age(row.age_seconds)),
             ]
-        case ContextRow():
-            fields = _context_fields(row)
+        case PortForwardRow():
+            fields = _portforward_fields(row)
         case _:
             fields = [("kind", str(row.kind))]
+    return fields
+
+
+def _portforward_fields(row: PortForwardRow) -> list[tuple[str, str]]:
+    fields = [
+        ("id", row.tunnel_id),
+        ("context", row.context),
+        ("namespace", row.namespace or "-"),
+        ("address", row.address),
+        ("local port", str(row.local_port) if row.local_port else "auto"),
+        ("remote port", str(row.remote_port)),
+        ("status", row.status),
+        ("age", format_age(row.age_seconds)),
+    ]
+    if row.error:
+        fields.append(("error", row.error))
     return fields
 
 

@@ -6,32 +6,37 @@ from typing import TYPE_CHECKING, ClassVar
 
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Footer, Input, Select, Static, Switch
+from textual.widgets import Button, Footer, Input, OptionList, Select, Static, Switch
 from typing_extensions import override
 
 from kuno.commands import active_command_descriptions
 from kuno.config import DEFAULT_THEME, effective_hidden_namespaces, effective_read_only
 from kuno.ext import get_registry
-from kuno.models import ExplorerView, LogMode, ViewId
+from kuno.models import ExplorerView, LogMode, PortForwardRequest, ViewId
 from kuno.ui.chrome import KunoScreen
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from textual.app import ComposeResult
     from textual.binding import BindingType
     from textual.widget import Widget
 
     from kuno.config import KunoConfig
+    from kuno.models import PortSpec
 
 _VIEW_KEYS: dict[ExplorerView, str] = {
     ExplorerView.CONFIGMAPS: "Enter  Details  ·  x  Data\nd  Describe  ·  y  YAML",
-    ExplorerView.CONTAINERS: "Enter  Open logs\nl  Logs  ·  d  Describe",
+    ExplorerView.CONTAINERS: "Enter  Open logs  ·  s  Shell\nl  Logs  ·  d  Describe",
     ExplorerView.CONTEXTS: "Enter  Switch context",
     ExplorerView.CRDS: "Enter  Open resources\nd  Describe  ·  y  YAML",
     ExplorerView.NAMESPACES: "Enter  Switch namespace\nh  Show/hide hidden namespaces",
-    ExplorerView.PODS: "Enter  Containers\nl  Logs  ·  d  Describe  ·  y  YAML",
+    ExplorerView.PODS: (
+        "Enter  Containers  ·  s  Shell  ·  F  Port-forward\nl  Logs  ·  d  Describe  ·  y  YAML"
+    ),
     ExplorerView.DEPLOYMENTS: "Enter  Pods\nl  Logs  ·  d  Describe  ·  y  YAML",
     ExplorerView.STATEFULSETS: "Enter  Pods\nl  Logs  ·  d  Describe  ·  y  YAML",
-    ExplorerView.SERVICES: "Enter  Pods\nd  Describe  ·  y  YAML",
+    ExplorerView.SERVICES: "Enter  Pods  ·  F  Port-forward\nd  Describe  ·  y  YAML",
     ExplorerView.PVC: "Enter  Details\nd  Describe  ·  y  YAML",
     ExplorerView.SECRETS: "Enter  Details  ·  x  Decode\nd  Describe  ·  y  YAML",
     ExplorerView.CRONJOBS: (
@@ -55,6 +60,7 @@ _VIEW_KEYS: dict[ExplorerView, str] = {
     ExplorerView.CLUSTERROLES: "d  Describe  ·  y  YAML",
     ExplorerView.ROLEBINDINGS: "d  Describe  ·  y  YAML",
     ExplorerView.CLUSTERROLEBINDINGS: "d  Describe  ·  y  YAML",
+    ExplorerView.PORTFORWARDS: "ctrl+d  Stop tunnel",
 }
 _GLOBAL_KEYS = (
     "j / k  Move  ·  g / G  Top / bottom  ·  Enter  Open\n"
@@ -292,3 +298,155 @@ class SplashScreen(Screen[None]):
         self._ready = True
         if self.is_attached:
             self.dismiss(None)
+
+
+def _format_port_spec(spec: PortSpec) -> str:
+    base = f"{spec.port}/{spec.protocol}"
+    return f"{base} ({spec.name})" if spec.name else base
+
+
+def _parse_port(raw: str, *, minimum: int) -> int | None:
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return None
+    return value if minimum <= value <= 65535 else None
+
+
+class ContainerPickerScreen(ModalScreen[str | None]):
+    """Select one container from a multi-container pod before opening a shell."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        ("escape", "cancel", "Cancel"),
+        ("j", "move(1)", ""),
+        ("down", "move(1)", ""),
+        ("k", "move(-1)", ""),
+        ("up", "move(-1)", ""),
+        ("enter", "select_current", "Select"),
+    ]
+
+    def __init__(self, pod_name: str, containers: Sequence[str]) -> None:
+        super().__init__()
+        self._pod_name = pod_name
+        self._containers = tuple(containers)
+        self._list = OptionList(*self._containers, id="container-picker-list")
+        self._dismissed = False
+
+    @override
+    def compose(self) -> ComposeResult:
+        with Vertical(id="container-picker-dialog"):
+            yield Static(f"Shell — pod/{self._pod_name}", id="container-picker-title", markup=False)
+            yield Static(
+                "Select a container (Enter to connect, Esc to cancel)",
+                id="container-picker-hint",
+                markup=False,
+            )
+            yield self._list
+
+    def on_mount(self) -> None:
+        self._list.focus()
+        if self._containers:
+            self._list.highlighted = 0
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if 0 <= event.option_index < len(self._containers):
+            self._dismiss_result(self._containers[event.option_index])
+
+    def action_move(self, delta: int) -> None:
+        if not self._containers:
+            return
+        current = 0 if self._list.highlighted is None else self._list.highlighted
+        self._list.highlighted = max(0, min(len(self._containers) - 1, current + delta))
+
+    def action_select_current(self) -> None:
+        index = self._list.highlighted
+        if index is not None and 0 <= index < len(self._containers):
+            self._dismiss_result(self._containers[index])
+            return
+        self._dismiss_result(None)
+
+    def action_cancel(self) -> None:
+        self._dismiss_result(None)
+
+    def _dismiss_result(self, result: str | None) -> None:
+        if self._dismissed:
+            return
+        self._dismissed = True
+        self.dismiss(result)
+
+
+class PortForwardScreen(ModalScreen[PortForwardRequest | None]):
+    """Prompt for remote port, local port, and bind address for port-forwarding."""
+
+    AUTO_FOCUS: ClassVar[str | None] = ""
+    BINDINGS: ClassVar[list[BindingType]] = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, target: str, namespace: str, ports: Sequence[PortSpec] = ()) -> None:
+        super().__init__()
+        self._target = target
+        self._namespace = namespace
+        self._ports = tuple(ports)
+        self._remote = Input(placeholder="e.g. 8080", id="pf-remote-port")
+        self._local = Input(placeholder="0 (auto)", id="pf-local-port")
+        self._address = Input(placeholder="127.0.0.1", id="pf-address")
+        self._error = Static("", id="pf-error", markup=False)
+        self._cancel = Button("Cancel", id="pf-cancel")
+        self._confirm = Button("Forward", id="pf-confirm", variant="primary")
+
+    @override
+    def compose(self) -> ComposeResult:
+        with Vertical(id="pf-dialog"):
+            yield Static(f"Port-forward — {self._target}", id="pf-title", markup=False)
+            yield Static(f"Namespace: {self._namespace}", id="pf-namespace", markup=False)
+            if self._ports:
+                hint = "Detected: " + ", ".join(_format_port_spec(port) for port in self._ports)
+                yield Static(hint, id="pf-hint", markup=False)
+            yield _row("Remote port", self._remote)
+            yield _row("Local port", self._local)
+            yield _row("Address", self._address)
+            yield self._error
+            with Horizontal(id="pf-actions"):
+                yield self._cancel
+                yield self._confirm
+
+    def on_mount(self) -> None:
+        default_port = str(self._ports[0].port) if self._ports else ""
+        self._remote.value = default_port
+        self._local.value = default_port
+        self._address.value = "127.0.0.1"
+        (self._local if self._ports else self._remote).focus()
+
+    def on_input_submitted(self, _event: Input.Submitted) -> None:
+        self._submit()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button is self._confirm:
+            self._submit()
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def _submit(self) -> None:
+        remote_port = _parse_port(self._remote.value, minimum=1)
+        if remote_port is None:
+            self._error.update("Remote port must be between 1 and 65535")
+            return
+        local_raw = self._local.value.strip()
+        if not local_raw:
+            local_port = 0
+        else:
+            parsed_local = _parse_port(local_raw, minimum=0)
+            if parsed_local is None:
+                self._error.update("Local port must be 0 (auto) or between 1 and 65535")
+                return
+            local_port = parsed_local
+        address = self._address.value.strip()
+        if not address or any(ch.isspace() for ch in address):
+            self._error.update("Address must not be empty or contain whitespace")
+            return
+        self._error.update("")
+        self.dismiss(
+            PortForwardRequest(local_port=local_port, remote_port=remote_port, address=address)
+        )
