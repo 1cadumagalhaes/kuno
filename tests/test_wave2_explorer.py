@@ -683,8 +683,8 @@ async def test_all_new_views_list_and_render_at_118x36(
         headers = [str(col.label) for col in table.ordered_columns]
         cpu_index = headers.index("CPU")
         mem_index = headers.index("Mem")
-        assert _cell_text(table.get_cell_at(Coordinate(0, cpu_index))) == "500m/4"
-        assert _cell_text(table.get_cell_at(Coordinate(0, mem_index))) == "2Gi/8Gi"
+        assert _cell_text(table.get_cell_at(Coordinate(0, cpu_index))) == "500m/4 12%"
+        assert _cell_text(table.get_cell_at(Coordinate(0, mem_index))) == "2Gi/8Gi 25%"
 
 
 async def test_nodes_render_without_metrics_server(

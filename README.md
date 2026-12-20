@@ -47,7 +47,7 @@ uv run python -m kuno
 ## Usage
 
 ```
-kuno [-c CONTEXT] [-n NAMESPACE] [-A] [--readonly] [--kubeconfig PATH] [-d]
+kuno [-c CONTEXT] [-n NAMESPACE] [-A] [--readonly] [--kubeconfig PATH] [--view VIEW] [-d]
 ```
 
 | flag | description |
@@ -57,6 +57,7 @@ kuno [-c CONTEXT] [-n NAMESPACE] [-A] [--readonly] [--kubeconfig PATH] [-d]
 | `-A`, `--all-namespaces` | List namespaced resources across all namespaces |
 | `--readonly`, `--read-only` | Start in read-only mode (shows `[RO]` and disables mutations) |
 | `--kubeconfig` | Path to kubeconfig file (overrides `KUBECONFIG` and default `~/.kube/config`) |
+| `--view` | Initial view: any view command or `[aliases]` entry (`pods`, `nodes`, `deploy`, `overview`, …) |
 | `-d`, `--debug` | Write debug output to `/tmp/kuno_debug.log` |
 | `-v`, `--version` | Print the kuno version |
 
@@ -79,6 +80,7 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `x` | **Decode** selected Secret or view ConfigMap data |
 | `/` | Live table **filter** (`text`, `!exclude`, `-l key=val`) |
 | `0` | Toggle **all namespaces** view |
+| `f` | **Pin/unpin** the selected context or namespace (works in `[RO]`) |
 | `r` | **Refresh** current view |
 | `L` or `l` | Open **Logs** for selected resource |
 | `ctrl+l` | Open **workload logs** from the selected pod |
@@ -92,7 +94,7 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `s` | Open **Shell** in selected pod/container (blocked in `[RO]`), or **suspend / resume** selected CronJob |
 | `F` | **Port-forward** selected pod or service (allowed in `[RO]`) |
 | `ctrl+x` | **Clear failed** pods in current namespace (with confirmation) |
-| `ctrl+e` | View **Events** |
+| `ctrl+e` | View **Events** for the selection, live-watched (`w` keeps warnings only) |
 | `ctrl+o` | **Sort** cycle |
 | `Backspace` | Go back |
 | `?` | Show all keybindings |
@@ -136,9 +138,10 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `:pf` / `:portforward` / `:portforwards` | list active port-forwards |
 | `:yaml` | view raw manifest |
 | `:describe` | describe output with inline events |
-| `:events` | view events |
+| `:events` | view events; live-watched, with `w` toggling warnings only |
 | `:del` / `:delete` | delete selected resource (with confirmation) |
 | `:restart` | rollout restart selected resource (with confirmation) |
+| `:overview` / `:pulse` | cluster and namespace health overview (`p` pods, `n` nodes, `e` warnings) |
 | `:trigger` | trigger a job from the selected cronjob (with confirmation) |
 | `:suspend` | suspend or resume the selected cronjob (with confirmation) |
 | `:clear-failed` / `:clear-succeeded` / `:clear-evicted` | delete all pods in a terminal state for the current namespace (with confirmation) |
@@ -177,6 +180,16 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 ### Manifest / Describe Screens
 
 `/` toggles search and `n` / `N` cycle matches. `[` and `]` jump between YAML keys at any nesting level. `j` / `k` / `h` / `l` scroll and `g` / `G` jump to top or bottom. In the YAML view, `y` copies the manifest, `m` toggles `managedFields`, and `r` reloads it.
+
+### Events and Overview
+
+`ctrl+e` (or `:events`) opens the events of the selected resource and keeps them **live**: a watch stream adds new events as they land. With nothing to select — or from a view without events — it shows the whole namespace (or the whole cluster in all-namespaces mode). `w` keeps warnings only, `/` filters, and `d` shows the detail panel.
+
+`:overview` (alias `:pulse`, or `--view overview`) opens a read-only dashboard: node readiness with CPU/memory utilization, pod counts by state, and the recent warnings table. `p`, `n` and `e` jump straight to pods, nodes and the warnings-only events list.
+
+### Utilization columns
+
+The Pods view shows CPU and memory against the **limit** when one is set, with a `%` of that limit: `900m/1 90%`. When no limit is set it falls back to usage against the request, without a percentage. The Nodes and Overview views show usage against **capacity**, always with a percentage: `900m/1 90%`, `2Gi/8Gi 25%`. Cells are tinted `yellow` from 70% and bold red from 85%, so pressure is visible without reading the numbers. Columns sort by utilization, then by absolute usage.
 
 ## CRD Extras
 
@@ -235,7 +248,17 @@ read_only = false
 
 [contexts."my-context"]
 read_only = true
+
+[aliases]
+cap = "nodes"
+prod = "ctx production"
+
+[favorites]
+contexts = ["production"]
+namespaces = ["payments", "observability"]
 ```
+
+`[aliases]` maps a short name onto any command, and those aliases complete in the command bar, appear in `:help` and work with `--view`. `[favorites]` is written by `f` in the Contexts and Namespaces views: pinned rows are marked `★`, sorted first, and stay local — pinning works even in read-only mode.
 
 `theme` accepts `system`, which derives the palette from the terminal itself, or any [Textual built-in theme](https://textual.textualize.io/guide/design/#themes) name. Inside the app, `:theme` with no name resets to `system`.
 

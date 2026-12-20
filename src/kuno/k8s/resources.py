@@ -14,7 +14,7 @@ import fnmatch
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Generic, Protocol, TypeAlias, TypeVar, cast
 
@@ -48,6 +48,7 @@ from kuno.k8s.quantities import (
     parse_cpu_millicores,
     parse_iso_age_seconds,
     parse_memory_bytes,
+    usage_percent,
 )
 from kuno.k8s.workload_parsers import (
     build_cronjob_manual_job,
@@ -857,12 +858,19 @@ async def list_resources(
     label_selector: str | None = None,
     field_selector: str | None = None,
     config_file: str | None = None,
+    favorite_contexts: Sequence[str] = (),
+    favorite_namespaces: Sequence[str] = (),
 ) -> ListResult[ResourceRow]:
     """List one explorer view for a namespace (or all namespaces when ``None``)."""
     if view == ExplorerView.CONTEXTS:
-        contexts: list[ResourceRow] = []
-        contexts.extend(load_context_summaries(config_file))
-        return ListResult(items=contexts, resource_version="")
+        context_rows = load_context_summaries(config_file)
+        context_favorites = {name.strip() for name in favorite_contexts if name.strip()}
+        if context_favorites:
+            context_rows = [
+                replace(row, favorite=row.name in context_favorites) for row in context_rows
+            ]
+            context_rows.sort(key=lambda row: (not row.favorite, row.name.lower()))
+        return ListResult(items=list(context_rows), resource_version="")
     spec = resource_spec(view)
     if view == ExplorerView.CONTAINERS:
         return await _list_containers(client, namespace, pod_name=container_pod_name)
@@ -911,6 +919,21 @@ async def list_resources(
         metrics=metrics,
         node_metrics=node_metrics,
     )
+    if view == ExplorerView.NAMESPACES:
+        namespace_favorites = {name.strip() for name in favorite_namespaces if name.strip()}
+        if namespace_favorites:
+            items = [
+                replace(row, favorite=row.name in namespace_favorites)
+                if isinstance(row, NamespaceRow)
+                else row
+                for row in items
+            ]
+            items.sort(
+                key=lambda row: (
+                    not (row.favorite if isinstance(row, NamespaceRow) else False),
+                    row.name.lower(),
+                )
+            )
     return ListResult(
         items=items,
         resource_version=_resource_version(payload),
@@ -1131,13 +1154,30 @@ def _event_summary(raw: Mapping[str, object], now: datetime) -> EventSummary | N
     )
 
 
-async def _events(
+def parse_event_summary(
+    raw: Mapping[str, object], now: datetime | None = None
+) -> EventSummary | None:
+    """Parse one raw event object into a summary (``None`` when it has no name)."""
+    resolved_now = datetime.now(UTC) if now is None else now
+    return _event_summary(raw, resolved_now)
+
+
+def events_path(namespace: str | None) -> str:
+    """The events collection path for a namespace (cluster-wide when ``None``)."""
+    if namespace is None or not namespace.strip():
+        return f"{CORE_API}/events"
+    return f"{CORE_API}/namespaces/{namespace}/events"
+
+
+async def list_events_with_version(
     client: KubeTransport,
-    namespace: str,
-    field_selector: str | None,
-) -> list[EventSummary]:
+    namespace: str | None,
+    *,
+    field_selector: str | None = None,
+) -> tuple[list[EventSummary], str]:
+    """Events oldest-first (the key ``_events`` always used), plus the resource version."""
     params = None if field_selector is None else {"fieldSelector": field_selector}
-    payload = await client.get_json(f"{CORE_API}/namespaces/{namespace}/events", params=params)
+    payload = await client.get_json(events_path(namespace), params=params)
     now = datetime.now(UTC)
     events = [
         event
@@ -1145,6 +1185,15 @@ async def _events(
         if event is not None
     ]
     events.sort(key=lambda event: (-(event.age_seconds or 0), event.name))
+    return events, _resource_version(payload)
+
+
+async def _events(
+    client: KubeTransport,
+    namespace: str,
+    field_selector: str | None,
+) -> list[EventSummary]:
+    events, _ = await list_events_with_version(client, namespace, field_selector=field_selector)
     return events
 
 
@@ -1155,8 +1204,19 @@ async def get_resource_events(
     name: str,
 ) -> list[EventSummary]:
     """Events for one object, matched on its real Kubernetes kind."""
+    events, _ = await get_resource_events_with_version(client, view, namespace, name)
+    return events
+
+
+async def get_resource_events_with_version(
+    client: KubeTransport,
+    view: ViewId,
+    namespace: str,
+    name: str,
+) -> tuple[list[EventSummary], str]:
+    """Events for one object (matched on its kind), plus the listing's resource version."""
     selector = f"involvedObject.name={name},involvedObject.kind={resource_spec(view).k8s_kind}"
-    return await _events(client, namespace, selector)
+    return await list_events_with_version(client, namespace, field_selector=selector)
 
 
 async def list_namespace_events(client: KubeTransport, namespace: str) -> list[EventSummary]:
@@ -1409,8 +1469,10 @@ def _use_limit(
     limit: int | None,
     fmt: Callable[[int | None], str],
 ) -> str:
-    """``use/request  lim <limit>`` for one resource."""
-    return f"{format_use_req(use, request, fmt)}  lim {fmt(limit)}"
+    """``use/request  lim <limit>`` for one resource, with the limit percentage."""
+    pct = None if use is None or limit is None else usage_percent(use, limit)
+    suffix = "" if pct is None else f" ({pct}%)"
+    return f"{format_use_req(use, request, fmt)}  lim {fmt(limit)}{suffix}"
 
 
 def _request_limit(

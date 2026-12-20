@@ -348,3 +348,125 @@ def test_merge_startup_config_preserves_all_namespaces_and_read_only() -> None:
         all_namespaces=True,
         read_only=True,
     )
+
+
+def test_load_config_reads_aliases_and_favorites(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "config.toml",
+        """[aliases]
+"gp" = "pods"
+" NS " = " ns payments "
+"keep" = "ctx prod"
+"two words" = "pods"
+"blank" = "   "
+"number" = 1
+
+[favorites]
+contexts = ["prod", " prod ", "", "stage", 7, "prod"]
+namespaces = ["payments", "payments", "billing"]
+""",
+    )
+
+    config = load_config(path)
+
+    assert config.aliases == {"gp": "pods", "ns": "ns payments", "keep": "ctx prod"}
+    assert config.favorite_contexts == ("prod", "stage")
+    assert config.favorite_namespaces == ("payments", "billing")
+
+
+def test_load_config_defaults_aliases_and_favorites(tmp_path: Path) -> None:
+    config = load_config(tmp_path / "missing.toml")
+
+    assert config.aliases == {}
+    assert config.favorite_contexts == ()
+    assert config.favorite_namespaces == ()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'aliases = "gp"\nfavorites = "prod"',
+        '[aliases]\n"gp" = ["pods"]\n[favorites]\ncontexts = "prod"\n',
+        "[favorites]\ncontexts = 3\nnamespaces = 4\n",
+    ],
+)
+def test_load_config_ignores_malformed_alias_and_favorite_entries(
+    tmp_path: Path, content: str
+) -> None:
+    config = load_config(_write(tmp_path / "config.toml", content))
+
+    assert config.aliases == {}
+    assert config.favorite_contexts == ()
+    assert config.favorite_namespaces == ()
+
+
+def test_save_config_writes_aliases_and_favorites(tmp_path: Path) -> None:
+    config = KunoConfig(
+        path=tmp_path / "config.toml",
+        aliases={"pp": "ns payments", "gp": "pods"},
+        favorite_contexts=("prod",),
+        favorite_namespaces=("payments", "billing"),
+    )
+
+    save_config(config)
+
+    text = config.path.read_text(encoding="utf-8")
+    aliases = text.split("[aliases]\n", 1)[1].split("\n", 2)
+    assert aliases[0] == '"gp" = "pods"'
+    assert aliases[1] == '"pp" = "ns payments"'
+    assert text.index("[aliases]") < text.index("[favorites]")
+    assert 'contexts = ["prod"]' in text
+    assert 'namespaces = ["payments", "billing"]' in text
+    assert load_config(config.path) == config
+
+
+@pytest.mark.parametrize(
+    ("favorite_contexts", "favorite_namespaces", "expected"),
+    [
+        ((), (), ()),
+        (("prod",), (), ('contexts = ["prod"]',)),
+        ((), ("payments",), ('namespaces = ["payments"]',)),
+        (
+            ("prod",),
+            ("payments",),
+            ('contexts = ["prod"]', 'namespaces = ["payments"]'),
+        ),
+    ],
+)
+def test_save_config_omits_empty_alias_and_favorite_sections(
+    tmp_path: Path,
+    favorite_contexts: tuple[str, ...],
+    favorite_namespaces: tuple[str, ...],
+    expected: tuple[str, ...],
+) -> None:
+    config = KunoConfig(
+        path=tmp_path / "config.toml",
+        favorite_contexts=favorite_contexts,
+        favorite_namespaces=favorite_namespaces,
+    )
+
+    save_config(config)
+
+    text = config.path.read_text(encoding="utf-8")
+    assert "[aliases]" not in text
+    assert ("[favorites]" in text) is bool(expected)
+    for line in expected:
+        assert line in text
+    assert load_config(config.path) == config
+
+
+def test_merge_startup_config_preserves_the_initial_view() -> None:
+    merged = merge_startup_config(
+        KunoConfig(path=Path("config.toml")), StartupConfig(initial_view="overview")
+    )
+
+    assert merged == StartupConfig(initial_view="overview")
+
+
+@pytest.mark.parametrize("view", [None, "", "   ", "\t"])
+def test_merge_startup_config_normalizes_a_blank_initial_view(view: str | None) -> None:
+    merged = merge_startup_config(
+        KunoConfig(path=Path("config.toml")), StartupConfig(initial_view=view)
+    )
+
+    assert merged == StartupConfig(initial_view=None)

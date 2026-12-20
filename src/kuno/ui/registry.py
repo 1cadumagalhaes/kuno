@@ -11,7 +11,9 @@ from kuno.ext import get_registry
 from kuno.k8s.quantities import format_age as _age
 from kuno.k8s.quantities import format_cpu as _cpu
 from kuno.k8s.quantities import format_memory as _mem
-from kuno.k8s.quantities import format_use_req as _use
+from kuno.k8s.quantities import format_use_limit as _use_limit
+from kuno.k8s.quantities import format_use_pct as _use_pct
+from kuno.k8s.quantities import usage_percent as _percent
 from kuno.k8s.resources import maybe_resource_spec
 from kuno.ui.table import CellSpec, ColumnDef
 
@@ -32,14 +34,16 @@ Capability: TypeAlias = Literal[
     "suspend",
     "shell",
     "portforward",
+    "toggle_favorite",
 ]
-SortKey: TypeAlias = Callable[[models.ResourceRow], int | str]
+SortValue: TypeAlias = int | str | tuple[int, int, int]
+SortKey: TypeAlias = Callable[[models.ResourceRow], SortValue]
 RowT = TypeVar("RowT")
 T = TypeVar("T")
 CellOf: TypeAlias = Callable[[models.ResourceRow], CellSpec]
 Caps: TypeAlias = frozenset[Capability]
 ColumnSpec: TypeAlias = tuple[
-    str, str, Callable[[RowT], CellSpec], Callable[[RowT], int | str] | None
+    str, str, Callable[[RowT], CellSpec], Callable[[RowT], SortValue] | None
 ]
 
 NAME_WIDTH = 44
@@ -124,6 +128,45 @@ def _dim(pod: models.PodRow, text: str) -> CellSpec:
     return _tint(text, FADE_STYLE if pod.status in _DONE_STATUSES else "")
 
 
+def _pct_style(pct: int | None) -> str:
+    """A utilization tint: bold red at 85% and up, yellow from 70%."""
+    if pct is not None and pct >= 85:
+        return ERROR_STYLE
+    if pct is not None and pct >= 70:
+        return "yellow"
+    return ""
+
+
+def _pod_metric_cell(
+    pod: models.PodRow,
+    use: int | None,
+    req: int | None,
+    lim: int | None,
+    fmt: Callable[[int | None], str],
+) -> CellSpec:
+    """Usage against the limit (else the request), tinted by limit utilization."""
+    text = _use_limit(use, req, lim, fmt)
+    if pod.status in _DONE_STATUSES:
+        return _dim(pod, text)
+    return _tint(text, _pct_style(_percent(use, lim)))
+
+
+def _node_metric_cell(
+    use: int | None, cap: int | None, fmt: Callable[[int | None], str]
+) -> CellSpec:
+    """Usage against capacity, tinted by utilization."""
+    return _tint(_use_pct(use, cap, fmt), _pct_style(_percent(use, cap)))
+
+
+def _metric_sort(use: int | None, total: int | None) -> tuple[int, int, int]:
+    """Sort utilization first (when a total exists) and absolute usage second."""
+    if (pct := _percent(use, total)) is not None:
+        return (2, pct, use or 0)
+    if use is not None:
+        return (1, 0, use)
+    return (0, 0, 0)
+
+
 def _ns(row: models.ResourceRow, text: str) -> CellSpec:
     return _tint(text, FADE_STYLE if _as(row, models.NamespaceRow).hidden else "")
 
@@ -134,14 +177,23 @@ def _ready(row: models.DeploymentRow | models.StatefulSetRow) -> CellSpec:
 
 def _pod_name(row: models.ResourceRow) -> CellSpec:
     pod = _as(row, models.PodRow)
-    return _tint(_cut(pod.name), _style(pod))
+    return _tint(_cut(pod.name, 34), _style(pod))
+
+
+def _context_name(row: models.ContextRow) -> CellSpec:
+    if row.favorite:
+        return (f"\u2605 {_cut(row.name, NAME_LIMIT - 2)}", "bold yellow")
+    return _cut(row.name)
 
 
 def _namespace_name(row: models.ResourceRow) -> CellSpec:
     namespace = _as(row, models.NamespaceRow)
+    text = _cut(namespace.name)
+    if namespace.favorite:
+        text = f"\u2605 {_cut(namespace.name, NAME_LIMIT - 2)}"
     if namespace.hidden:
-        return (f"{_cut(namespace.name)} (hidden)", FADE_STYLE)
-    return _cut(namespace.name)
+        return (f"{text} (hidden)", FADE_STYLE)
+    return _tint(text, "bold yellow" if namespace.favorite else "")
 
 
 def _container_name(row: models.ContainerRow) -> CellSpec:
@@ -202,13 +254,13 @@ def _default_key(row: models.ResourceRow) -> str:
     return row.name
 
 
-_NO_CAPS: Caps = frozenset()
 _PODS_CAP: Caps = frozenset(
     {"delete", "logs", "describe", "yaml", "events", "shell", "portforward"}
 )
 _CONTAINERS_CAP: Caps = frozenset({"logs", "describe", "shell"})
 _CRDS_CAP: Caps = frozenset({"describe", "yaml"})
-_NAMESPACES_CAP: Caps = frozenset({"toggle_hidden"})
+_NAMESPACES_CAP: Caps = frozenset({"toggle_hidden", "toggle_favorite"})
+_CONTEXTS_CAP: Caps = frozenset({"toggle_favorite"})
 _READ_CAPS: Caps = frozenset({"delete", "describe", "yaml", "events"})
 _SERVICES_CAP: Caps = _READ_CAPS | frozenset[Capability]({"portforward"})
 _PORTFORWARDS_CAP: Caps = frozenset({"delete"})
@@ -266,8 +318,18 @@ _POD_COLUMNS: tuple[ColumnSpec[models.PodRow], ...] = (
     ("Status", "status", lambda r: _tint(r.status, _style(r)), lambda r: _rank(r.status)),
     ("Restarts", "restarts", lambda r: _dim(r, str(r.restarts)), lambda r: r.restarts),
     ("Age", "age", lambda r: _dim(r, _age(r.age_seconds)), lambda r: _secs(r.age_seconds)),
-    ("CPU Use/Req", "cpu", lambda r: _dim(r, _use(r.cpu_use_m, r.cpu_req_m, _cpu)), None),
-    ("Mem Use/Req", "memory", lambda r: _dim(r, _use(r.mem_use_b, r.mem_req_b, _mem)), None),
+    (
+        "CPU",
+        "cpu",
+        lambda r: _pod_metric_cell(r, r.cpu_use_m, r.cpu_req_m, r.cpu_lim_m, _cpu),
+        lambda r: _metric_sort(r.cpu_use_m, r.cpu_lim_m),
+    ),
+    (
+        "Mem",
+        "memory",
+        lambda r: _pod_metric_cell(r, r.mem_use_b, r.mem_req_b, r.mem_lim_b, _mem),
+        lambda r: _metric_sort(r.mem_use_b, r.mem_lim_b),
+    ),
     ("Containers", "containers", lambda r: _dim(r, _cut(", ".join(r.containers))), None),
 )
 _CONTAINER_COLUMNS: tuple[ColumnSpec[models.ContainerRow], ...] = (
@@ -394,7 +456,7 @@ def _node_name(row: models.NodeRow) -> CellSpec:
         style = FADE_STYLE
     else:
         style = ""
-    return _tint(_cut(row.name, 30), style)
+    return _tint(_cut(row.name, 24), style)
 
 
 def _ingress_name(row: models.IngressRow) -> CellSpec:
@@ -463,8 +525,18 @@ _NODE_COLUMNS: tuple[ColumnSpec[models.NodeRow], ...] = (
     ("Status", "status", _node_status, lambda r: r.status),
     ("Roles", "roles", lambda r: _cut(r.roles, 10), None),
     ("Taints", "taints", lambda r: str(r.taints_count), None),
-    ("CPU", "cpu", lambda r: _use(r.cpu_use_m, r.cpu_cap_m, _cpu), None),
-    ("Mem", "memory", lambda r: _use(r.mem_use_b, r.mem_cap_b, _mem), None),
+    (
+        "CPU",
+        "cpu",
+        lambda r: _node_metric_cell(r.cpu_use_m, r.cpu_cap_m, _cpu),
+        lambda r: _metric_sort(r.cpu_use_m, r.cpu_cap_m),
+    ),
+    (
+        "Mem",
+        "memory",
+        lambda r: _node_metric_cell(r.mem_use_b, r.mem_cap_b, _mem),
+        lambda r: _metric_sort(r.mem_use_b, r.mem_cap_b),
+    ),
     ("Version", "version", lambda r: _cut(r.kubelet_version, 10), None),
     ("Age", "age", lambda r: _age(r.age_seconds), lambda r: _secs(r.age_seconds)),
 )
@@ -633,7 +705,9 @@ def _build(
 
 
 VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
-    View.PODS: _build(View.PODS, _PODS_CAP, models.PodRow, _POD_COLUMNS, name_cell=_pod_name),
+    View.PODS: _build(
+        View.PODS, _PODS_CAP, models.PodRow, _POD_COLUMNS, name_cell=_pod_name, name_width=34
+    ),
     View.CONTAINERS: _build(
         View.CONTAINERS,
         _CONTAINERS_CAP,
@@ -642,7 +716,9 @@ VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
         name_cell=_container_name,
         key_fn=_container_key,
     ),
-    View.CONTEXTS: _build(View.CONTEXTS, _NO_CAPS, models.ContextRow, _CONTEXT_COLUMNS),
+    View.CONTEXTS: _build(
+        View.CONTEXTS, _CONTEXTS_CAP, models.ContextRow, _CONTEXT_COLUMNS, name_cell=_context_name
+    ),
     View.CRDS: _build(View.CRDS, _CRDS_CAP, models.CrdRow, _CRD_COLUMNS),
     View.NAMESPACES: _build(
         View.NAMESPACES,
@@ -681,7 +757,7 @@ VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
         models.NodeRow,
         _NODE_COLUMNS,
         name_cell=_node_name,
-        name_width=30,
+        name_width=24,
     ),
     View.INGRESSES: _build(
         View.INGRESSES,

@@ -39,6 +39,7 @@ def test_build_parser_declares_the_program_and_every_flag() -> None:
         "--readonly",
         "--read-only",
         "--kubeconfig",
+        "--view",
         "-d",
         "--debug",
     }
@@ -67,6 +68,7 @@ def test_build_parser_declares_the_program_and_every_flag() -> None:
             StartupConfig(all_namespaces=True, read_only=True),
         ),
         (["--kubeconfig", "/tmp/kc"], StartupConfig(kubeconfig="/tmp/kc")),  # noqa: S108
+        (["--view", "nodes"], StartupConfig(initial_view="nodes")),
     ],
 )
 def test_parse_args_supports_every_alias(argv: list[str], expected: StartupConfig) -> None:
@@ -106,6 +108,13 @@ def test_parse_args_dedupes_repeated_identical_flags() -> None:
     assert debug is False
 
 
+def test_parse_args_dedupes_repeated_identical_views() -> None:
+    config, debug = cli.parse_args(["--view", "pods", "--view", "pods"])
+
+    assert config == StartupConfig(initial_view="pods")
+    assert debug is False
+
+
 @pytest.mark.parametrize(
     ("argv", "match"),
     [
@@ -124,6 +133,10 @@ def test_parse_args_dedupes_repeated_identical_flags() -> None:
         (
             ["--kubeconfig", "/tmp/kc1", "--kubeconfig", "/tmp/kc2"],  # noqa: S108
             "conflicting values provided for kubeconfig: '/tmp/kc1', '/tmp/kc2'",
+        ),
+        (
+            ["--view", "pods", "--view", "nodes"],
+            "conflicting values provided for view: 'pods', 'nodes'",
         ),
     ],
 )
