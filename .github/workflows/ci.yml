@@ -23,4 +23,8 @@ jobs:
       - run: uv run ty check --error-on-warning
       - run: uv run python scripts/changelog.py check
       - run: uv run python scripts/build_changelog_page.py --check
-      - run: uv run pytest
+      - run: uv run pytest -m "not terminal"
+      - run: |
+          uv run python scripts/install_tu.py --dest "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: KUNO_REQUIRE_TU=1 uv run pytest -m terminal -v

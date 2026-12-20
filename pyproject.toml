@@ -94,6 +94,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = ["terminal: real-terminal end-to-end tests driven by terminal-use (tu)"]
 
 [tool.ruff]
 line-length = 100
