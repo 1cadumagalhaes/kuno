@@ -55,6 +55,7 @@ jobs:
           artifacts-branch: pr-artifacts
           artifacts-prefix: "pr-${{ github.event.number }}/"
           comment-title: "TUI Screenshots"
+          comment-message: "Real-terminal 118x36 captures (`tu 1.6.1`)."
           comment-style: list
           artifacts: |-
             ${{ runner.temp }}/pr-artifacts/wave2-nodes.png
