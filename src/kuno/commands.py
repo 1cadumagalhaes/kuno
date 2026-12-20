@@ -28,6 +28,8 @@ SimpleAction: TypeAlias = Literal[
     "about",
     "version",
     "help",
+    "trigger",
+    "suspend",
 ]
 
 
@@ -140,6 +142,18 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         "Delete Succeeded pods in this namespace",
         _fixed(ClearPodsCmd("Succeeded")),
     ),
+    CommandSpec(
+        "clusterrolebindings",
+        "List cluster role bindings",
+        _fixed(SwitchViewCmd(ExplorerView.CLUSTERROLEBINDINGS)),
+        aliases=("crb", "clusterrolebinding"),
+    ),
+    CommandSpec(
+        "clusterroles",
+        "List cluster roles",
+        _fixed(SwitchViewCmd(ExplorerView.CLUSTERROLES)),
+        aliases=("clusterrole",),
+    ),
     CommandSpec("config", "Open the kuno config file", _fixed(SimpleCmd("config"))),
     CommandSpec(
         "configmaps",
@@ -161,7 +175,19 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         _fixed(SwitchViewCmd(ExplorerView.CRDS)),
         aliases=("crd",),
     ),
+    CommandSpec(
+        "cronjobs",
+        "List cronjobs",
+        _fixed(SwitchViewCmd(ExplorerView.CRONJOBS)),
+        aliases=("cj", "cronjob"),
+    ),
     CommandSpec("ctx", "Switch to the given context", _context, "context"),
+    CommandSpec(
+        "daemonsets",
+        "List daemonsets",
+        _fixed(SwitchViewCmd(ExplorerView.DAEMONSETS)),
+        aliases=("ds", "daemonset"),
+    ),
     CommandSpec(
         "del", "Delete the selected resource", _fixed(SimpleCmd("delete")), aliases=("delete",)
     ),
@@ -172,19 +198,91 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("deploy",),
     ),
     CommandSpec("describe", "Describe the selected resource", _fixed(SimpleCmd("describe"))),
+    CommandSpec(
+        "endpoints",
+        "List endpoint slices",
+        _fixed(SwitchViewCmd(ExplorerView.ENDPOINTS)),
+        aliases=("ep", "endpointslices"),
+    ),
     CommandSpec("events", "Show events for the selected resource", _fixed(SimpleCmd("events"))),
     CommandSpec("help", "Show every command", _fixed(SimpleCmd("help"))),
     CommandSpec("hide-info", "Hide the info panel", _fixed(SetInfoCmd(visible=False))),
+    CommandSpec(
+        "hpa",
+        "List horizontal pod autoscalers",
+        _fixed(SwitchViewCmd(ExplorerView.HPA)),
+        aliases=("horizontalpodautoscalers",),
+    ),
     CommandSpec("info", "Show the info panel", _fixed(SetInfoCmd(visible=True))),
+    CommandSpec(
+        "ingresses",
+        "List ingresses",
+        _fixed(SwitchViewCmd(ExplorerView.INGRESSES)),
+        aliases=("ing", "ingress"),
+    ),
+    CommandSpec(
+        "jobs",
+        "List jobs",
+        _fixed(SwitchViewCmd(ExplorerView.JOBS)),
+        aliases=("job",),
+    ),
     CommandSpec("keys", "Toggle the key hints footer", _fixed(SimpleCmd("keys"))),
     CommandSpec("logs", "Open logs for the selected resource", _fixed(SimpleCmd("logs"))),
     CommandSpec("namespaces", "List namespaces", _fixed(SwitchViewCmd(ExplorerView.NAMESPACES))),
+    CommandSpec(
+        "netpol",
+        "List network policies",
+        _fixed(SwitchViewCmd(ExplorerView.NETPOL)),
+        aliases=("networkpolicies",),
+    ),
+    CommandSpec(
+        "nodes",
+        "List cluster nodes",
+        _fixed(SwitchViewCmd(ExplorerView.NODES)),
+        aliases=("no", "node"),
+    ),
     CommandSpec("ns", "Switch to the given namespace", _namespace, "namespace", ("namespace",)),
+    CommandSpec(
+        "pdb",
+        "List pod disruption budgets",
+        _fixed(SwitchViewCmd(ExplorerView.PDB)),
+        aliases=("poddisruptionbudgets",),
+    ),
     CommandSpec("pods", "List pods", _fixed(SwitchViewCmd(ExplorerView.PODS))),
+    CommandSpec(
+        "pv",
+        "List persistent volumes",
+        _fixed(SwitchViewCmd(ExplorerView.PV)),
+        aliases=("persistentvolumes",),
+    ),
     CommandSpec("pvc", "List persistent volume claims", _fixed(SwitchViewCmd(ExplorerView.PVC))),
     CommandSpec("refresh", "Refresh the current view", _fixed(SimpleCmd("refresh"))),
+    CommandSpec(
+        "replicasets",
+        "List replicasets",
+        _fixed(SwitchViewCmd(ExplorerView.REPLICASETS)),
+        aliases=("rs", "replicaset"),
+    ),
     CommandSpec("restart", "Restart the selected workload", _fixed(SimpleCmd("restart"))),
+    CommandSpec(
+        "rolebindings",
+        "List role bindings",
+        _fixed(SwitchViewCmd(ExplorerView.ROLEBINDINGS)),
+        aliases=("rb", "rolebinding"),
+    ),
+    CommandSpec(
+        "roles",
+        "List roles",
+        _fixed(SwitchViewCmd(ExplorerView.ROLES)),
+        aliases=("role",),
+    ),
     CommandSpec("secrets", "List secrets", _fixed(SwitchViewCmd(ExplorerView.SECRETS))),
+    CommandSpec(
+        "serviceaccounts",
+        "List service accounts",
+        _fixed(SwitchViewCmd(ExplorerView.SERVICEACCOUNTS)),
+        aliases=("sa",),
+    ),
     CommandSpec(
         "services", "List services", _fixed(SwitchViewCmd(ExplorerView.SERVICES)), aliases=("svc",)
     ),
@@ -194,7 +292,15 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         _fixed(SwitchViewCmd(ExplorerView.STATEFULSETS)),
         aliases=("sts",),
     ),
+    CommandSpec(
+        "storageclasses",
+        "List storage classes",
+        _fixed(SwitchViewCmd(ExplorerView.STORAGECLASSES)),
+        aliases=("sc", "storageclass"),
+    ),
+    CommandSpec("suspend", "Suspend or resume the selected cronjob", _fixed(SimpleCmd("suspend"))),
     CommandSpec("theme", "Set the theme, or reset it when unnamed", _theme, "theme"),
+    CommandSpec("trigger", "Trigger a job from the selected cronjob", _fixed(SimpleCmd("trigger"))),
     CommandSpec("version", "Show the kuno version", _fixed(SimpleCmd("version"))),
     CommandSpec("yaml", "Show the YAML of the selected resource", _fixed(SimpleCmd("yaml"))),
 )

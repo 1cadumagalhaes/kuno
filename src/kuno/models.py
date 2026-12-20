@@ -22,6 +22,23 @@ class ExplorerView(StrEnum):
     SERVICES = "services"
     PVC = "pvc"
     SECRETS = "secrets"
+    JOBS = "jobs"
+    CRONJOBS = "cronjobs"
+    DAEMONSETS = "daemonsets"
+    REPLICASETS = "replicasets"
+    NODES = "nodes"
+    INGRESSES = "ingresses"
+    HPA = "hpa"
+    PV = "pv"
+    STORAGECLASSES = "storageclasses"
+    ENDPOINTS = "endpoints"
+    PDB = "pdb"
+    NETPOL = "netpol"
+    SERVICEACCOUNTS = "serviceaccounts"
+    ROLES = "roles"
+    CLUSTERROLES = "clusterroles"
+    ROLEBINDINGS = "rolebindings"
+    CLUSTERROLEBINDINGS = "clusterrolebindings"
 
 
 ViewId: TypeAlias = ExplorerView | str
@@ -197,6 +214,231 @@ class CrdRow:
 
 
 @dataclass(frozen=True, slots=True)
+class JobRow:
+    name: str
+    succeeded: int
+    completions: int | None
+    active: int
+    failed: int
+    status: str
+    duration_seconds: int | None
+    age_seconds: int | None
+    containers: tuple[str, ...]
+    selector: str = "-"
+    owner: str = "-"
+    namespace: str = ""
+    kind: Literal["job"] = "job"
+
+
+@dataclass(frozen=True, slots=True)
+class CronJobRow:
+    name: str
+    schedule: str
+    suspended: bool
+    active: int
+    last_schedule_seconds: int | None
+    age_seconds: int | None
+    concurrency_policy: str = "-"
+    containers: tuple[str, ...] = ()
+    namespace: str = ""
+    kind: Literal["cronjob"] = "cronjob"
+
+
+@dataclass(frozen=True, slots=True)
+class DaemonSetRow:
+    name: str
+    desired: int
+    current: int
+    ready: int
+    up_to_date: int
+    available: int
+    age_seconds: int | None
+    containers: tuple[str, ...]
+    node_selector: str = "-"
+    cpu_req_m: int | None = None
+    mem_req_b: int | None = None
+    namespace: str = ""
+    kind: Literal["daemonset"] = "daemonset"
+
+
+@dataclass(frozen=True, slots=True)
+class ReplicaSetRow:
+    name: str
+    desired: int
+    current: int
+    ready: int
+    owner: str
+    age_seconds: int | None
+    containers: tuple[str, ...]
+    namespace: str = ""
+    kind: Literal["replicaset"] = "replicaset"
+
+
+@dataclass(frozen=True, slots=True)
+class NodeRow:
+    name: str
+    status: str
+    roles: str
+    taints_count: int
+    taints: tuple[str, ...]
+    kubelet_version: str
+    age_seconds: int | None
+    cpu_use_m: int | None = None
+    cpu_cap_m: int | None = None
+    mem_use_b: int | None = None
+    mem_cap_b: int | None = None
+    internal_ip: str = "-"
+    os_image: str = "-"
+    runtime: str = "-"
+    unschedulable: bool = False
+    kind: Literal["node"] = "node"
+
+
+@dataclass(frozen=True, slots=True)
+class IngressRow:
+    name: str
+    ingress_class: str
+    hosts: str
+    address: str
+    ports: str
+    age_seconds: int | None
+    backends: tuple[str, ...] = ()
+    namespace: str = ""
+    kind: Literal["ingress"] = "ingress"
+
+
+@dataclass(frozen=True, slots=True)
+class HpaRow:
+    name: str
+    target: str
+    min_replicas: int | None
+    max_replicas: int
+    current_replicas: int
+    desired_replicas: int
+    targets: str
+    age_seconds: int | None
+    namespace: str = ""
+    kind: Literal["hpa"] = "hpa"
+
+
+@dataclass(frozen=True, slots=True)
+class PvRow:
+    name: str
+    capacity: str
+    access: str
+    reclaim_policy: str
+    status: str
+    claim: str
+    storage_class: str
+    age_seconds: int | None
+    reason: str = "-"
+    kind: Literal["pv"] = "pv"
+
+
+@dataclass(frozen=True, slots=True)
+class StorageClassRow:
+    name: str
+    provisioner: str
+    reclaim_policy: str
+    volume_binding_mode: str
+    allow_expansion: bool
+    is_default: bool
+    age_seconds: int | None
+    kind: Literal["storageclass"] = "storageclass"
+
+
+@dataclass(frozen=True, slots=True)
+class EndpointSliceRow:
+    name: str
+    address_type: str
+    ready_count: int
+    total_count: int
+    ports: str
+    endpoints: str
+    age_seconds: int | None
+    service_name: str = "-"
+    namespace: str = ""
+    kind: Literal["endpointslice"] = "endpointslice"
+
+
+@dataclass(frozen=True, slots=True)
+class PdbRow:
+    name: str
+    min_available: str
+    max_unavailable: str
+    allowed_disruptions: int
+    current_healthy: int
+    desired_healthy: int
+    age_seconds: int | None
+    selector: str = "-"
+    namespace: str = ""
+    kind: Literal["pdb"] = "pdb"
+
+
+@dataclass(frozen=True, slots=True)
+class NetPolRow:
+    name: str
+    pod_selector: str
+    policy_types: str
+    ingress_rules: int
+    egress_rules: int
+    age_seconds: int | None
+    namespace: str = ""
+    kind: Literal["netpol"] = "netpol"
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceAccountRow:
+    name: str
+    secrets_count: int
+    age_seconds: int | None
+    automount: str = "-"
+    namespace: str = ""
+    kind: Literal["serviceaccount"] = "serviceaccount"
+
+
+@dataclass(frozen=True, slots=True)
+class RoleRow:
+    name: str
+    rules_count: int
+    age_seconds: int | None
+    rules_summary: tuple[str, ...] = ()
+    namespace: str = ""
+    kind: Literal["role"] = "role"
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterRoleRow:
+    name: str
+    rules_count: int
+    aggregated: bool
+    age_seconds: int | None
+    rules_summary: tuple[str, ...] = ()
+    kind: Literal["clusterrole"] = "clusterrole"
+
+
+@dataclass(frozen=True, slots=True)
+class RoleBindingRow:
+    name: str
+    role_ref: str
+    subjects: str
+    subjects_detail: tuple[str, ...]
+    age_seconds: int | None
+    namespace: str = ""
+    kind: Literal["rolebinding"] = "rolebinding"
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterRoleBindingRow:
+    name: str
+    role_ref: str
+    subjects: str
+    subjects_detail: tuple[str, ...]
+    age_seconds: int | None
+    kind: Literal["clusterrolebinding"] = "clusterrolebinding"
+
+
+@dataclass(frozen=True, slots=True)
 class CustomRow:
     name: str
     kind: str
@@ -221,6 +463,23 @@ ResourceRow: TypeAlias = (
     | PvcRow
     | SecretRow
     | ConfigMapRow
+    | JobRow
+    | CronJobRow
+    | DaemonSetRow
+    | ReplicaSetRow
+    | NodeRow
+    | IngressRow
+    | HpaRow
+    | PvRow
+    | StorageClassRow
+    | EndpointSliceRow
+    | PdbRow
+    | NetPolRow
+    | ServiceAccountRow
+    | RoleRow
+    | ClusterRoleRow
+    | RoleBindingRow
+    | ClusterRoleBindingRow
 )
 
 
@@ -248,7 +507,7 @@ class PodSource:
 
 @dataclass(frozen=True, slots=True)
 class WorkloadSource:
-    workload_kind: Literal["deployment", "statefulset", "workflow"]
+    workload_kind: Literal["deployment", "statefulset", "daemonset", "job", "workflow"]
     name: str
     pod_names: tuple[str, ...]
     namespace: str

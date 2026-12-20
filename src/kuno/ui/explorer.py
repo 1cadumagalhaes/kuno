@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
-from typing import TYPE_CHECKING, ClassVar, Literal, TypeAlias, assert_never
+from typing import TYPE_CHECKING, ClassVar, Literal, TypeAlias, assert_never, cast
 
 from rich.text import Text
 from textual import events, on, work
@@ -31,6 +31,7 @@ from kuno.k8s.client import KubeApiError
 from kuno.k8s.kubeconfig import UnknownContextError
 from kuno.k8s.resources import (
     DeletePodsResult,
+    ListResult,
     container_rows,
     delete_pods,
     delete_resource,
@@ -48,13 +49,14 @@ from kuno.k8s.resources import (
     render_row_details,
     resource_path,
     restart_resource,
+    set_cronjob_suspended,
+    trigger_cronjob,
 )
 from kuno.ui.chrome import KunoScreen
 from kuno.ui.logs_screen import LogsScreen
 from kuno.ui.modals import AboutScreen, ConfigScreen, ConfirmActionScreen, ShortcutScreen
 from kuno.ui.registry import (
     ALL_NS_NAME_WIDTH,
-    NAME_WIDTH,
     Capability,
     ViewSpec,
     row_namespace,
@@ -85,7 +87,7 @@ QUIET_STATUSES = frozenset({0, 401, 403, 404})
 NAMESPACE_TTL_SECONDS = 30.0
 FLUSH_SECONDS = 0.12
 ViewerAction: TypeAlias = Literal["logs", "yaml", "describe", "events"]
-WorkloadKind: TypeAlias = Literal["deployment", "statefulset"]
+WorkloadKind: TypeAlias = Literal["deployment", "statefulset", "daemonset", "job"]
 
 _AREA_ACTIONS: Mapping[str, Capability] = {
     "delete_selected": "delete",
@@ -95,6 +97,8 @@ _AREA_ACTIONS: Mapping[str, Capability] = {
     "describe_selected": "describe",
     "yaml_selected": "yaml",
     "toggle_hidden_namespaces": "toggle_hidden",
+    "trigger_cronjob": "trigger",
+    "toggle_suspend_cronjob": "suspend",
 }
 
 
@@ -126,7 +130,38 @@ class ClearPodsConfirm:
     by_namespace: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
-ConfirmAction: TypeAlias = DeleteConfirm | RestartConfirm | ClearPodsConfirm
+@dataclass(frozen=True, slots=True)
+class TriggerCronJobConfirm:
+    name: str
+    namespace: str
+
+
+@dataclass(frozen=True, slots=True)
+class SuspendCronJobConfirm:
+    name: str
+    namespace: str
+    suspend: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ViewScope:
+    label: str
+    namespace: str | None = None
+    all_namespaces: bool = False
+    label_selector: str | None = None
+    field_selector: str | None = None
+    node_name: str | None = None
+    owner_kind: str | None = None
+    owner_name: str | None = None
+
+
+ConfirmAction: TypeAlias = (
+    DeleteConfirm
+    | RestartConfirm
+    | ClearPodsConfirm
+    | TriggerCronJobConfirm
+    | SuspendCronJobConfirm
+)
 
 
 def _cell_plain(spec: CellSpec) -> str:
@@ -150,6 +185,43 @@ def _matches_label_selector(raw: Mapping[str, object] | None, selector: str) -> 
             if labels.get(key) != value:
                 return False
         elif part not in labels:
+            return False
+    return True
+
+
+def _raw_spec(raw: Mapping[str, object] | None) -> Mapping[str, object]:
+    if not isinstance(raw, Mapping):
+        return {}
+    spec = raw.get("spec")
+    return cast("Mapping[str, object]", spec) if isinstance(spec, Mapping) else {}
+
+
+def _selector_text(value: object) -> str:
+    if not isinstance(value, Mapping):
+        return ""
+    return ",".join(f"{key}={item}" for key, item in sorted(value.items()) if isinstance(item, str))
+
+
+def _matches_scope(
+    row: models.ResourceRow,
+    raw: Mapping[str, object] | None,
+    scope: _ViewScope,
+) -> bool:
+    if scope.label_selector is not None and not _matches_label_selector(raw, scope.label_selector):
+        return False
+    if scope.node_name is not None and not (
+        isinstance(row, models.PodRow) and row.node == scope.node_name
+    ):
+        return False
+    if scope.owner_kind is not None and scope.owner_name is not None:
+        metadata = raw.get("metadata") if isinstance(raw, Mapping) else None
+        refs = metadata.get("ownerReferences") if isinstance(metadata, Mapping) else None
+        if not isinstance(refs, list) or not any(
+            isinstance(entry, Mapping)
+            and entry.get("kind") == scope.owner_kind
+            and entry.get("name") == scope.owner_name
+            for entry in refs
+        ):
             return False
     return True
 
@@ -215,6 +287,8 @@ class ExplorerScreen(KunoScreen[None]):
         Binding("ctrl+l", "open_deployment_logs", show=False),
         Binding("ctrl+d", "delete_selected", show=False),
         Binding("ctrl+r", "restart_selected", show=False),
+        Binding("t", "trigger_cronjob", "Trigger", show=False),
+        Binding("s", "toggle_suspend_cronjob", "Suspend", show=False),
         Binding("ctrl+e", "events_selected", show=False),
         Binding("ctrl+x", "clear_failed", show=False),
         Binding("i", "toggle_info", "Info"),
@@ -261,9 +335,10 @@ class ExplorerScreen(KunoScreen[None]):
         self._rows_by_key: dict[str, models.ResourceRow] = {}
         self._raw_by_key: dict[str, dict[str, object]] = {}
         self._view_cache: dict[tuple[str, str, models.ViewId, str | None], _CachedView] = {}
+        self._scope: _ViewScope | None = None
         self._visible_keys: list[str] = []
         self._table_sync: TableSync[models.ResourceRow] | None = None
-        self._history: list[tuple[models.ViewId, str | None]] = []
+        self._history: list[tuple[models.ViewId, str | None, str | None, _ViewScope | None]] = []
         self._pending: set[str] = set()
         self._pending_focus_name: str | None = None
         self._sort_column: str | None = None
@@ -322,7 +397,10 @@ class ExplorerScreen(KunoScreen[None]):
         return bool(self._history) if action == "go_back" else True
 
     def _active_view_spec(self) -> ViewSpec:
-        return view_spec(self.current_view, all_namespaces=self.all_namespaces)
+        return view_spec(self.current_view, all_namespaces=self._effective_all_namespaces())
+
+    def _effective_all_namespaces(self) -> bool:
+        return self.all_namespaces or (self._scope is not None and self._scope.all_namespaces)
 
     def _is_namespaced_view(self, view: models.ViewId) -> bool:
         api_spec = maybe_resource_spec(view)
@@ -332,7 +410,7 @@ class ExplorerScreen(KunoScreen[None]):
         target = self._target()
         if target is None:
             return None
-        if self.all_namespaces and self._is_namespaced_view(view):
+        if self._effective_all_namespaces() and self._is_namespaced_view(view):
             return None
         return target[1]
 
@@ -401,13 +479,23 @@ class ExplorerScreen(KunoScreen[None]):
             self._info.update(f"{view_spec(view).singular}\n(startup not resolved)")
             return
         context, namespace = target
-        list_ns = (
-            self.container_pod_namespace
-            if view == models.ExplorerView.CONTAINERS
-            and self.container_pod_name is not None
-            and self.container_pod_namespace is not None
-            else self._effective_namespace(view)
-        )
+        scope = self._scope
+        label_selector = None if scope is None else scope.label_selector
+        field_selector = None if scope is None else scope.field_selector
+        if scope is not None:
+            list_ns = (
+                None
+                if scope.all_namespaces
+                else (scope.namespace or self._effective_namespace(view))
+            )
+        else:
+            list_ns = (
+                self.container_pod_namespace
+                if view == models.ExplorerView.CONTAINERS
+                and self.container_pod_name is not None
+                and self.container_pod_namespace is not None
+                else self._effective_namespace(view)
+            )
         result = await list_resources(
             self.kuno_app.client(context),
             view,
@@ -416,10 +504,13 @@ class ExplorerScreen(KunoScreen[None]):
             hidden_patterns=self._hidden_patterns(),
             show_hidden=self.show_hidden_namespaces,
             container_pod_name=self.container_pod_name,
+            label_selector=label_selector,
+            field_selector=field_selector,
         )
         if view != self.current_view:
             return
-        self._adopt(result.items, result.raw_by_key)
+        items, raw_by_key = self._apply_scope(result)
+        self._adopt(items, raw_by_key)
         if (cache_key := self._cache_key(view, self.container_pod_name)) is not None:
             self._view_cache[cache_key] = _CachedView(list(result.items), dict(result.raw_by_key))
         self._sync_table()
@@ -429,7 +520,44 @@ class ExplorerScreen(KunoScreen[None]):
         self._update_chrome()
         self._update_info()
         self._load_namespaces(context, namespace)
-        self._start_watch(list_ns, result.resource_version)
+        self._start_watch(list_ns, result.resource_version, self._scope_watch_params())
+
+    def _apply_scope(
+        self, result: ListResult[models.ResourceRow]
+    ) -> tuple[list[models.ResourceRow], dict[str, dict[str, object]]]:
+        scope = self._scope
+        if scope is None:
+            return result.items, result.raw_by_key
+        key_fn = self._active_view_spec().key_fn
+        scoped_items: list[models.ResourceRow] = []
+        scoped_raw: dict[str, dict[str, object]] = {}
+        for item in result.items:
+            item_key = key_fn(item)
+            item_ns = row_namespace(item)
+            candidates = (
+                (item_key, f"{item_ns}/{item.name}", item.name)
+                if item_ns
+                else (item_key, item.name)
+            )
+            raw = next(
+                (result.raw_by_key[key] for key in candidates if key in result.raw_by_key),
+                {},
+            )
+            if _matches_scope(item, raw, scope):
+                scoped_items.append(item)
+                scoped_raw[item_key] = raw
+        return scoped_items, scoped_raw
+
+    def _scope_watch_params(self) -> dict[str, str] | None:
+        scope = self._scope
+        if scope is None:
+            return None
+        collected: dict[str, str] = {}
+        if scope.label_selector is not None:
+            collected["labelSelector"] = scope.label_selector
+        if scope.field_selector is not None:
+            collected["fieldSelector"] = scope.field_selector
+        return collected or None
 
     def _adopt(
         self,
@@ -444,6 +572,8 @@ class ExplorerScreen(KunoScreen[None]):
     def _cache_key(
         self, view: models.ViewId, pod_name: str | None
     ) -> tuple[str, str, models.ViewId, str | None] | None:
+        if self._scope is not None:
+            return None
         target = self._target()
         if target is None:
             return None
@@ -457,7 +587,7 @@ class ExplorerScreen(KunoScreen[None]):
     ) -> Mapping[str, object] | None:
         keys = (
             (f"{namespace}/{name}", name)
-            if self.all_namespaces and namespace is not None and namespace != ""
+            if self._effective_all_namespaces() and namespace is not None and namespace != ""
             else (name,)
         )
         same_bucket = view == self.current_view or (
@@ -492,16 +622,25 @@ class ExplorerScreen(KunoScreen[None]):
             return
         self.kuno_app.available_namespaces = names
 
-    def _start_watch(self, namespace: str | None, resource_version: str) -> None:
+    def _start_watch(
+        self,
+        namespace: str | None,
+        resource_version: str,
+        params: Mapping[str, str] | None = None,
+    ) -> None:
         spec = maybe_resource_spec(self.current_view)
         if spec is None or not spec.watchable or resource_version == "":
             return
         self._stop_polling()
-        self._watch_view(self.current_view, namespace, resource_version)
+        self._watch_view(self.current_view, namespace, resource_version, params)
 
     @work(exclusive=True, group="watch")
     async def _watch_view(
-        self, view: models.ViewId, namespace: str | None, resource_version: str
+        self,
+        view: models.ViewId,
+        namespace: str | None,
+        resource_version: str,
+        params: Mapping[str, str] | None = None,
     ) -> None:
         spec = maybe_resource_spec(view)
         target = self._target()
@@ -509,8 +648,11 @@ class ExplorerScreen(KunoScreen[None]):
             return
         started = time.monotonic()
         try:
+            watch_params = None if params is None else dict(params)
             async for event in self.kuno_app.client(target[0]).watch(
-                resource_path(spec, namespace), resource_version=resource_version
+                resource_path(spec, namespace),
+                resource_version=resource_version,
+                params=watch_params,
             ):
                 if view != self.current_view:
                     return
@@ -548,14 +690,20 @@ class ExplorerScreen(KunoScreen[None]):
         ns = _object_namespace(event.obj)
         key = (
             f"{ns}/{name}"
-            if self.all_namespaces and self._is_namespaced_view(self.current_view) and ns
+            if self._effective_all_namespaces()
+            and self._is_namespaced_view(self.current_view)
+            and ns
             else name
         )
         row = self._watch_row(event.obj)
         if event.event_type == "DELETED":
             self._rows_by_key.pop(key, None)
             self._raw_by_key.pop(key, None)
-        elif row is not None and not self._filtered(row):
+        elif (
+            row is not None
+            and not self._filtered(row)
+            and (self._scope is None or _matches_scope(row, event.obj, self._scope))
+        ):
             if (
                 isinstance(row, models.PodRow)
                 and row.cpu_use_m is None
@@ -566,6 +714,9 @@ class ExplorerScreen(KunoScreen[None]):
             self._rows_by_key[key] = row
             self._raw_by_key[key] = dict(event.obj)
         else:
+            if self._scope is not None and event.event_type in ("ADDED", "MODIFIED"):
+                self._rows_by_key.pop(key, None)
+                self._raw_by_key.pop(key, None)
             return
         self._schedule_flush()
 
@@ -631,8 +782,8 @@ class ExplorerScreen(KunoScreen[None]):
             api = maybe_resource_spec(self.current_view)
             name_width = (
                 ALL_NS_NAME_WIDTH
-                if self.all_namespaces and api is not None and api.namespaced
-                else NAME_WIDTH
+                if self._effective_all_namespaces() and api is not None and api.namespaced
+                else spec.name_width
             )
             self._table_sync = TableSync(self._table)
             self._table_sync.setup_columns(name_width, spec.columns, spec.name_cell)
@@ -676,6 +827,8 @@ class ExplorerScreen(KunoScreen[None]):
         title = spec.title
         if self.container_pod_name is not None:
             title = f"{title} ({self.container_pod_name})"
+        if self._scope is not None:
+            title = f"{title} ({self._scope.label})"
         if self._sort_column is not None:
             direction = "desc" if self._sort_reverse else "asc"
             title = f"{title} | sort: {self._sort_column} {direction}"
@@ -686,7 +839,7 @@ class ExplorerScreen(KunoScreen[None]):
         self._info_panel.border_title = spec.info_title
         target = self._target()
         context, namespace = ("-", "-") if target is None else target
-        ns_label = "all" if self.all_namespaces else namespace
+        ns_label = "all" if self._effective_all_namespaces() else namespace
         label = (
             self.current_view.value
             if isinstance(self.current_view, models.ExplorerView)
@@ -754,7 +907,10 @@ class ExplorerScreen(KunoScreen[None]):
 
     @on(DataTable.RowSelected, "#pod-table")
     def _row_selected(self, _event: DataTable.RowSelected) -> None:
-        match self._highlighted_row():
+        row = self._highlighted_row()
+        if row is None:
+            return
+        match row:
             case models.PodRow() as pod:
                 self._open_pod(pod)
             case models.ContainerRow() as container:
@@ -767,10 +923,118 @@ class ExplorerScreen(KunoScreen[None]):
                 self._open_crd(crd)
             case models.CustomRow() as custom:
                 self._open_custom(custom)
-            case None:
-                return
+            case _:
+                self._open_related_row(row)
+
+    def _open_related_row(self, row: models.ResourceRow) -> None:
+        match row:
+            case (
+                models.DeploymentRow()
+                | models.StatefulSetRow()
+                | models.DaemonSetRow()
+                | models.ReplicaSetRow()
+                | models.JobRow()
+            ) as workload:
+                self._open_related_pods(workload)
+            case models.ServiceRow() as service:
+                self._open_service_pods(service)
+            case models.NodeRow() as node:
+                self._navigate(
+                    models.ExplorerView.PODS,
+                    scope=_ViewScope(
+                        label=f"node/{node.name}",
+                        all_namespaces=True,
+                        field_selector=f"spec.nodeName={node.name}",
+                        node_name=node.name,
+                    ),
+                )
+            case models.CronJobRow() as cronjob:
+                target = self._target()
+                row_ns = self._row_namespace(cronjob, "" if target is None else target[1])
+                self._navigate(
+                    models.ExplorerView.JOBS,
+                    scope=_ViewScope(
+                        label=f"cronjob/{cronjob.name}",
+                        namespace=row_ns,
+                        owner_kind="CronJob",
+                        owner_name=cronjob.name,
+                    ),
+                )
+            case models.IngressRow() as ingress:
+                self._open_ingress_service(ingress)
             case _:
                 self._set_info_visible(visible=True)
+
+    def _open_related_pods(
+        self,
+        row: (
+            models.DeploymentRow
+            | models.StatefulSetRow
+            | models.DaemonSetRow
+            | models.ReplicaSetRow
+            | models.JobRow
+        ),
+    ) -> None:
+        target = self._target()
+        row_ns = self._row_namespace(row, "" if target is None else target[1])
+        raw = self._raw_for(self.current_view, row.name, row_ns)
+        selector = _raw_spec(raw).get("selector")
+        match_labels = selector.get("matchLabels") if isinstance(selector, Mapping) else None
+        label_selector = _selector_text(match_labels)
+        if label_selector:
+            self._navigate(
+                models.ExplorerView.PODS,
+                scope=_ViewScope(
+                    label=f"{row.kind}/{row.name}",
+                    namespace=row_ns,
+                    label_selector=label_selector,
+                ),
+            )
+            return
+        if isinstance(row, models.JobRow):
+            self._navigate(
+                models.ExplorerView.PODS,
+                scope=_ViewScope(
+                    label=f"job/{row.name}",
+                    namespace=row_ns,
+                    owner_kind="Job",
+                    owner_name=row.name,
+                ),
+            )
+            return
+        self.notify(f"{row.name} has no selector", severity="warning")
+        self._set_info_visible(visible=True)
+
+    def _open_service_pods(self, row: models.ServiceRow) -> None:
+        target = self._target()
+        row_ns = self._row_namespace(row, "" if target is None else target[1])
+        raw = self._raw_for(models.ExplorerView.SERVICES, row.name, row_ns)
+        label_selector = _selector_text(_raw_spec(raw).get("selector"))
+        if label_selector:
+            self._navigate(
+                models.ExplorerView.PODS,
+                scope=_ViewScope(
+                    label=f"service/{row.name}",
+                    namespace=row_ns,
+                    label_selector=label_selector,
+                ),
+            )
+            return
+        self.notify(f"{row.name} has no selector", severity="warning")
+        self._set_info_visible(visible=True)
+
+    def _open_ingress_service(self, row: models.IngressRow) -> None:
+        target = self._target()
+        row_ns = self._row_namespace(row, "" if target is None else target[1])
+        if row.backends:
+            service = row.backends[0]
+            self._pending_focus_name = (
+                f"{row_ns}/{service}" if self.all_namespaces and row_ns else service
+            )
+            self._navigate(models.ExplorerView.SERVICES)
+            return
+        self.notify(f"{row.name} has no backend service", severity="warning")
+        self._set_info_visible(visible=True)
 
     def _open_crd(self, crd: models.CrdRow) -> None:
         registry = get_registry()
@@ -865,9 +1129,12 @@ class ExplorerScreen(KunoScreen[None]):
         pod_name: str | None = None,
         *,
         pod_namespace: str | None = None,
+        scope: _ViewScope | None = None,
     ) -> None:
-        self._history.append((self.current_view, self.container_pod_name))
-        self._activate(view, pod_name, pod_namespace=pod_namespace)
+        self._history.append(
+            (self.current_view, self.container_pod_name, self.container_pod_namespace, self._scope)
+        )
+        self._activate(view, pod_name, pod_namespace=pod_namespace, scope=scope)
 
     def _activate(
         self,
@@ -875,6 +1142,7 @@ class ExplorerScreen(KunoScreen[None]):
         pod_name: str | None,
         *,
         pod_namespace: str | None = None,
+        scope: _ViewScope | None = None,
     ) -> None:
         self._stop_polling()
         self.workers.cancel_group(self, "watch")
@@ -884,6 +1152,7 @@ class ExplorerScreen(KunoScreen[None]):
         self.current_view = view
         self.container_pod_name = pod_name
         self.container_pod_namespace = pod_namespace
+        self._scope = scope
         self.filter_bar_visible = False
         self.filter_query = ""
         if self.is_mounted:
@@ -1149,7 +1418,12 @@ class ExplorerScreen(KunoScreen[None]):
                 self._push_pod_logs(pod)
             case models.ContainerRow() as container:
                 self._open_container_logs(container)
-            case models.DeploymentRow() | models.StatefulSetRow() as workload:
+            case (
+                models.DeploymentRow()
+                | models.StatefulSetRow()
+                | models.DaemonSetRow()
+                | models.JobRow()
+            ) as workload:
                 await self._workload_logs(workload)
             case _:
                 self.notify("Select a pod, container or workload", severity="warning")
@@ -1159,12 +1433,19 @@ class ExplorerScreen(KunoScreen[None]):
         if not self._allow("logs"):
             return
         match self._highlighted_row():
-            case models.DeploymentRow() | models.StatefulSetRow() as workload:
+            case (
+                models.DeploymentRow()
+                | models.StatefulSetRow()
+                | models.DaemonSetRow()
+                | models.JobRow()
+            ) as workload:
                 await self._workload_logs(workload)
             case models.PodRow() as pod:
                 await self._pod_owner_logs(pod)
             case _:
-                self.notify("Select a pod, deployment or statefulset", severity="warning")
+                self.notify(
+                    "Select a pod, deployment, statefulset, daemonset or job", severity="warning"
+                )
 
     async def _pod_owner_logs(self, pod: models.PodRow) -> None:
         target = self._target()
@@ -1190,7 +1471,10 @@ class ExplorerScreen(KunoScreen[None]):
             return
         self._push_workload_logs(view, name, pods, row_ns)
 
-    async def _workload_logs(self, row: models.DeploymentRow | models.StatefulSetRow) -> None:
+    async def _workload_logs(
+        self,
+        row: (models.DeploymentRow | models.StatefulSetRow | models.DaemonSetRow | models.JobRow),
+    ) -> None:
         target = self._target()
         if target is None:
             return
@@ -1217,6 +1501,33 @@ class ExplorerScreen(KunoScreen[None]):
             ),
             namespace=namespace,
         )
+
+    def action_trigger_cronjob(self) -> None:
+        if not self._require_writable("trigger cronjob"):
+            return
+        selection = self._selection("trigger")
+        if selection is None:
+            return
+        _, namespace, row = selection
+        if not isinstance(row, models.CronJobRow):
+            self.notify("Select a cronjob", severity="warning")
+            return
+        row_ns = self._row_namespace(row, namespace)
+        self._confirm_and_run(TriggerCronJobConfirm(row.name, row_ns))
+
+    def action_toggle_suspend_cronjob(self) -> None:
+        selection = self._selection("suspend")
+        if selection is None:
+            return
+        _, namespace, row = selection
+        if not isinstance(row, models.CronJobRow):
+            self.notify("Select a cronjob", severity="warning")
+            return
+        suspend = not row.suspended
+        if not self._require_writable("suspend cronjob" if suspend else "resume cronjob"):
+            return
+        row_ns = self._row_namespace(row, namespace)
+        self._confirm_and_run(SuspendCronJobConfirm(row.name, row_ns, suspend))
 
     def action_delete_selected(self) -> None:
         if not self._require_writable("delete"):
@@ -1310,20 +1621,22 @@ class ExplorerScreen(KunoScreen[None]):
                 case RestartConfirm(view=view, name=name, namespace=namespace):
                     await restart_resource(client, view, namespace, name)
                     self.notify(f"Restarted {view_spec(view).singular}/{name}")
-                case ClearPodsConfirm(
-                    status=status, names=names, namespace=namespace, by_namespace=by_namespace
-                ):
-                    if by_namespace:
-                        deleted: list[str] = []
-                        failed: list[tuple[str, str]] = []
-                        for ns, ns_names in by_namespace:
-                            part = await delete_pods(client, ns, ns_names)
-                            deleted.extend(f"{ns}/{name}" for name in part.deleted)
-                            failed.extend((f"{ns}/{name}", err) for name, err in part.failed)
-                        result = DeletePodsResult(deleted=tuple(deleted), failed=tuple(failed))
-                    else:
-                        result = await delete_pods(client, namespace, names)
-                    self.notify(_clear_summary(status, result))
+                case ClearPodsConfirm() as clear:
+                    self.notify(await self._delete_clear_pods(client, clear))
+                case TriggerCronJobConfirm(name=name, namespace=namespace):
+                    job_name = await trigger_cronjob(
+                        client,
+                        namespace,
+                        name,
+                        raw_cronjob=self._raw_for(models.ExplorerView.CRONJOBS, name, namespace),
+                    )
+                    self.notify(f"Triggered job/{job_name}")
+                case SuspendCronJobConfirm(name=name, namespace=namespace, suspend=suspend):
+                    await set_cronjob_suspended(client, namespace, name, suspend=suspend)
+                    verb = "Suspended" if suspend else "Resumed"
+                    self.notify(f"{verb} cronjob/{name}")
+        except ValueError as error:
+            self.notify(str(error), severity="error")
         except KubeApiError as error:
             if pending_key is not None:
                 self._pending.discard(pending_key)
@@ -1331,6 +1644,19 @@ class ExplorerScreen(KunoScreen[None]):
             self.notify(str(error), severity="error")
         finally:
             self.refresh_current_view()
+
+    async def _delete_clear_pods(self, client: KubeClient, action: ClearPodsConfirm) -> str:
+        if action.by_namespace:
+            deleted: list[str] = []
+            failed: list[tuple[str, str]] = []
+            for ns, ns_names in action.by_namespace:
+                part = await delete_pods(client, ns, ns_names)
+                deleted.extend(f"{ns}/{name}" for name in part.deleted)
+                failed.extend((f"{ns}/{name}", err) for name, err in part.failed)
+            result = DeletePodsResult(deleted=tuple(deleted), failed=tuple(failed))
+        else:
+            result = await delete_pods(client, action.namespace, action.names)
+        return _clear_summary(action.status, result)
 
     def action_refresh_pods(self) -> None:
         self.refresh_current_view()
@@ -1387,8 +1713,8 @@ class ExplorerScreen(KunoScreen[None]):
         if not self._history:
             self.notify("Already at the first view", severity="warning")
             return
-        view, pod_name = self._history.pop()
-        self._activate(view, pod_name)
+        view, pod_name, pod_namespace, scope = self._history.pop()
+        self._activate(view, pod_name, pod_namespace=pod_namespace, scope=scope)
 
     def action_show_shortcuts(self) -> None:
         self.app.push_screen(ShortcutScreen(self.current_view))
@@ -1700,6 +2026,8 @@ class ExplorerScreen(KunoScreen[None]):
                 self.action_delete_selected()
             case "restart":
                 self.action_restart_selected()
+            case "trigger" | "suspend":
+                self._run_cronjob_action(action)
             case "config":
                 self.app.push_screen(
                     ConfigScreen(
@@ -1720,6 +2048,12 @@ class ExplorerScreen(KunoScreen[None]):
                 self.notify(f"kuno {_version()}")
             case "help":
                 self.app.push_screen(ShortcutScreen(self.current_view, "explorer"))
+
+    def _run_cronjob_action(self, action: Literal["trigger", "suspend"]) -> None:
+        if action == "trigger":
+            self.action_trigger_cronjob()
+        else:
+            self.action_toggle_suspend_cronjob()
 
     def _run_viewer(self, action: ViewerAction) -> None:
         match action:
@@ -1749,14 +2083,26 @@ def _object_namespace(obj: Mapping[str, object]) -> str:
     return namespace if isinstance(namespace, str) else ""
 
 
-def _workload_view(row: models.DeploymentRow | models.StatefulSetRow) -> models.ExplorerView:
+def _workload_view(
+    row: (models.DeploymentRow | models.StatefulSetRow | models.DaemonSetRow | models.JobRow),
+) -> models.ExplorerView:
     if isinstance(row, models.DeploymentRow):
         return models.ExplorerView.DEPLOYMENTS
-    return models.ExplorerView.STATEFULSETS
+    if isinstance(row, models.StatefulSetRow):
+        return models.ExplorerView.STATEFULSETS
+    if isinstance(row, models.DaemonSetRow):
+        return models.ExplorerView.DAEMONSETS
+    return models.ExplorerView.JOBS
 
 
 def _workload_kind(view: models.ExplorerView) -> WorkloadKind:
-    return "deployment" if view is models.ExplorerView.DEPLOYMENTS else "statefulset"
+    if view is models.ExplorerView.DEPLOYMENTS:
+        return "deployment"
+    if view is models.ExplorerView.STATEFULSETS:
+        return "statefulset"
+    if view is models.ExplorerView.DAEMONSETS:
+        return "daemonset"
+    return "job"
 
 
 def _confirmation(action: ConfirmAction) -> tuple[str, str]:
@@ -1776,6 +2122,18 @@ def _confirmation(action: ConfirmAction) -> tuple[str, str]:
             return (
                 f"Delete {len(names)} {status.lower()} pods",
                 f"{scope}. This cannot be undone.",
+            )
+        case TriggerCronJobConfirm(name=name, namespace=namespace):
+            return (
+                f"Trigger cronjob/{name}",
+                f"creates a manual Job in {namespace}.",
+            )
+        case SuspendCronJobConfirm(name=name, namespace=namespace, suspend=suspend):
+            verb = "Suspend" if suspend else "Resume"
+            effect = "pauses" if suspend else "resumes"
+            return (
+                f"{verb} cronjob/{name}",
+                f"{effect} scheduled runs in {namespace}.",
             )
     assert_never(action)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
-from kuno.k8s.client import PATCH_CONTENT_TYPE, KubeApiError, WatchEvent
+from kuno.k8s.client import JSON_CONTENT_TYPE, PATCH_CONTENT_TYPE, KubeApiError, WatchEvent
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -60,10 +60,12 @@ class FakeKubeClient:
     text_routes: dict[str, _TextRoute] = field(default_factory=dict)
     delete_errors: dict[str, Exception] = field(default_factory=dict)
     patch_routes: dict[str, _PatchRoute] = field(default_factory=dict)
+    post_routes: dict[str, _PatchRoute] = field(default_factory=dict)
     log_streams: dict[str, _StreamRoute] = field(default_factory=dict)
     watch_events: dict[str, _WatchRoute] = field(default_factory=dict)
     calls: list[tuple[str, str, _Params]] = field(default_factory=list)
     patches: list[tuple[str, dict[str, object], str]] = field(default_factory=list)
+    posts: list[tuple[str, dict[str, object], str]] = field(default_factory=list)
     deletes: list[str] = field(default_factory=list)
     stream_calls: list[tuple[str, _Params]] = field(default_factory=list)
     watch_calls: list[tuple[str, str, _Params]] = field(default_factory=list)
@@ -124,6 +126,20 @@ class FakeKubeClient:
         self.calls.append(("PATCH", path, None))
         self.patches.append((path, dict(body), content_type))
         route = self.patch_routes.get(path)
+        if isinstance(route, Exception):
+            raise route
+        return {} if route is None else dict(route)
+
+    async def post_json(
+        self,
+        path: str,
+        body: Mapping[str, object],
+        *,
+        content_type: str = JSON_CONTENT_TYPE,
+    ) -> dict[str, object]:
+        self.calls.append(("POST", path, None))
+        self.posts.append((path, dict(body), content_type))
+        route = self.post_routes.get(path)
         if isinstance(route, Exception):
             raise route
         return {} if route is None else dict(route)

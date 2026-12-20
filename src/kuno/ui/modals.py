@@ -29,11 +29,32 @@ _VIEW_KEYS: dict[ExplorerView, str] = {
     ExplorerView.CRDS: "Enter  Open resources\nd  Describe  ·  y  YAML",
     ExplorerView.NAMESPACES: "Enter  Switch namespace\nh  Show/hide hidden namespaces",
     ExplorerView.PODS: "Enter  Containers\nl  Logs  ·  d  Describe  ·  y  YAML",
-    ExplorerView.DEPLOYMENTS: "Enter  Details\nl  Logs  ·  d  Describe  ·  y  YAML",
-    ExplorerView.STATEFULSETS: "Enter  Details\nl  Logs  ·  d  Describe  ·  y  YAML",
-    ExplorerView.SERVICES: "Enter  Details\nd  Describe  ·  y  YAML",
+    ExplorerView.DEPLOYMENTS: "Enter  Pods\nl  Logs  ·  d  Describe  ·  y  YAML",
+    ExplorerView.STATEFULSETS: "Enter  Pods\nl  Logs  ·  d  Describe  ·  y  YAML",
+    ExplorerView.SERVICES: "Enter  Pods\nd  Describe  ·  y  YAML",
     ExplorerView.PVC: "Enter  Details\nd  Describe  ·  y  YAML",
     ExplorerView.SECRETS: "Enter  Details  ·  x  Decode\nd  Describe  ·  y  YAML",
+    ExplorerView.CRONJOBS: (
+        "Enter  Jobs  ·  t  Trigger  ·  s  Suspend/Resume\nd  Describe  ·  y  YAML"
+    ),
+    ExplorerView.DAEMONSETS: (
+        "Enter  Pods  ·  l  Logs  ·  ctrl+r  Restart\nd  Describe  ·  y  YAML"
+    ),
+    ExplorerView.JOBS: "Enter  Pods  ·  l  Logs\nd  Describe  ·  y  YAML",
+    ExplorerView.REPLICASETS: "Enter  Pods\nd  Describe  ·  y  YAML",
+    ExplorerView.NODES: "Enter  Pods\nd  Describe  ·  y  YAML",
+    ExplorerView.INGRESSES: "Enter  Service\nd  Describe  ·  y  YAML",
+    ExplorerView.HPA: "d  Describe  ·  y  YAML",
+    ExplorerView.PV: "d  Describe  ·  y  YAML",
+    ExplorerView.STORAGECLASSES: "d  Describe  ·  y  YAML",
+    ExplorerView.ENDPOINTS: "d  Describe  ·  y  YAML",
+    ExplorerView.PDB: "d  Describe  ·  y  YAML",
+    ExplorerView.NETPOL: "d  Describe  ·  y  YAML",
+    ExplorerView.SERVICEACCOUNTS: "d  Describe  ·  y  YAML",
+    ExplorerView.ROLES: "d  Describe  ·  y  YAML",
+    ExplorerView.CLUSTERROLES: "d  Describe  ·  y  YAML",
+    ExplorerView.ROLEBINDINGS: "d  Describe  ·  y  YAML",
+    ExplorerView.CLUSTERROLEBINDINGS: "d  Describe  ·  y  YAML",
 }
 _GLOBAL_KEYS = (
     "j / k  Move  ·  g / G  Top / bottom  ·  Enter  Open\n"

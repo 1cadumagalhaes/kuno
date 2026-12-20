@@ -22,6 +22,23 @@ import yaml
 
 from kuno.ext import ResourceApiSpec, get_registry, preferred_crd_version
 from kuno.k8s.client import KubeApiError
+from kuno.k8s.cluster_parsers import (
+    cluster_detail_fields,
+    parse_clusterrole,
+    parse_clusterrolebinding,
+    parse_endpointslice,
+    parse_hpa,
+    parse_ingress,
+    parse_netpol,
+    parse_node,
+    parse_node_metrics,
+    parse_pdb,
+    parse_pv,
+    parse_role,
+    parse_rolebinding,
+    parse_serviceaccount,
+    parse_storageclass,
+)
 from kuno.k8s.kubeconfig import load_context_summaries
 from kuno.k8s.quantities import (
     format_age,
@@ -32,21 +49,47 @@ from kuno.k8s.quantities import (
     parse_iso_age_seconds,
     parse_memory_bytes,
 )
+from kuno.k8s.workload_parsers import (
+    build_cronjob_manual_job,
+    parse_cronjob,
+    parse_daemonset,
+    parse_job,
+    parse_replicaset,
+    workload_detail_fields,
+)
 from kuno.models import (
+    ClusterRoleBindingRow,
+    ClusterRoleRow,
     ConfigMapRow,
     ContainerRow,
+    ContextRow,
     CrdRow,
+    CronJobRow,
     CustomRow,
+    DaemonSetRow,
     DeploymentRow,
+    EndpointSliceRow,
     EventSummary,
     ExplorerView,
+    HpaRow,
+    IngressRow,
+    JobRow,
     NamespaceRow,
+    NetPolRow,
+    NodeRow,
+    PdbRow,
     PodRow,
     PvcRow,
+    PvRow,
+    ReplicaSetRow,
     ResourceRow,
+    RoleBindingRow,
+    RoleRow,
     SecretRow,
+    ServiceAccountRow,
     ServiceRow,
     StatefulSetRow,
+    StorageClassRow,
     ViewId,
 )
 
@@ -54,12 +97,18 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
 
     from kuno.k8s.client import WatchEvent
-    from kuno.models import ContextRow
 
 logger = logging.getLogger(__name__)
 
 CORE_API = "/api/v1"
 APPS_API = "/apis/apps/v1"
+BATCH_API = "/apis/batch/v1"
+NETWORKING_API = "/apis/networking.k8s.io/v1"
+AUTOSCALING_API = "/apis/autoscaling/v2"
+STORAGE_API = "/apis/storage.k8s.io/v1"
+DISCOVERY_API = "/apis/discovery.k8s.io/v1"
+POLICY_API = "/apis/policy/v1"
+RBAC_API = "/apis/rbac.authorization.k8s.io/v1"
 METRICS_API = "/apis/metrics.k8s.io/v1beta1"
 METRICS_RETRY_SECONDS = 60.0
 RESTART_ANNOTATION = "kubectl.kubernetes.io/restartedAt"
@@ -90,6 +139,10 @@ class KubeTransport(Protocol):
     async def delete(self, path: str) -> None: ...
 
     async def patch_json(
+        self, path: str, body: Mapping[str, object], *, content_type: str = ...
+    ) -> dict[str, object]: ...
+
+    async def post_json(
         self, path: str, body: Mapping[str, object], *, content_type: str = ...
     ) -> dict[str, object]: ...
 
@@ -129,6 +182,45 @@ RESOURCE_SPECS: Mapping[ExplorerView, ResourceApiSpec] = {
         "/apis/apiextensions.k8s.io/v1",
         "customresourcedefinitions",
         "CustomResourceDefinition",
+        namespaced=False,
+        deletable=False,
+    ),
+    ExplorerView.JOBS: ResourceApiSpec(BATCH_API, "jobs", "Job"),
+    ExplorerView.CRONJOBS: ResourceApiSpec(BATCH_API, "cronjobs", "CronJob"),
+    ExplorerView.DAEMONSETS: ResourceApiSpec(APPS_API, "daemonsets", "DaemonSet", restartable=True),
+    ExplorerView.REPLICASETS: ResourceApiSpec(APPS_API, "replicasets", "ReplicaSet"),
+    ExplorerView.NODES: ResourceApiSpec(
+        CORE_API, "nodes", "Node", namespaced=False, deletable=False
+    ),
+    ExplorerView.INGRESSES: ResourceApiSpec(NETWORKING_API, "ingresses", "Ingress"),
+    ExplorerView.HPA: ResourceApiSpec(
+        AUTOSCALING_API, "horizontalpodautoscalers", "HorizontalPodAutoscaler"
+    ),
+    ExplorerView.PV: ResourceApiSpec(
+        CORE_API, "persistentvolumes", "PersistentVolume", namespaced=False, deletable=False
+    ),
+    ExplorerView.STORAGECLASSES: ResourceApiSpec(
+        STORAGE_API, "storageclasses", "StorageClass", namespaced=False, deletable=False
+    ),
+    ExplorerView.ENDPOINTS: ResourceApiSpec(
+        DISCOVERY_API, "endpointslices", "EndpointSlice", deletable=False
+    ),
+    ExplorerView.PDB: ResourceApiSpec(POLICY_API, "poddisruptionbudgets", "PodDisruptionBudget"),
+    ExplorerView.NETPOL: ResourceApiSpec(NETWORKING_API, "networkpolicies", "NetworkPolicy"),
+    ExplorerView.SERVICEACCOUNTS: ResourceApiSpec(
+        CORE_API, "serviceaccounts", "ServiceAccount", deletable=False
+    ),
+    ExplorerView.ROLES: ResourceApiSpec(RBAC_API, "roles", "Role", deletable=False),
+    ExplorerView.CLUSTERROLES: ResourceApiSpec(
+        RBAC_API, "clusterroles", "ClusterRole", namespaced=False, deletable=False
+    ),
+    ExplorerView.ROLEBINDINGS: ResourceApiSpec(
+        RBAC_API, "rolebindings", "RoleBinding", deletable=False
+    ),
+    ExplorerView.CLUSTERROLEBINDINGS: ResourceApiSpec(
+        RBAC_API,
+        "clusterrolebindings",
+        "ClusterRoleBinding",
         namespaced=False,
         deletable=False,
     ),
@@ -285,6 +377,7 @@ class _ParseContext:
     current_namespace: str | None = None
     hidden_patterns: Sequence[str] = ()
     metrics: Mapping[str, Mapping[str, str]] | None = None
+    node_metrics: Mapping[str, str] | None = None
 
     def age(self, raw: Mapping[str, object]) -> int | None:
         return parse_iso_age_seconds(_get(raw, "metadata", "creationTimestamp"), self.now)
@@ -641,6 +734,23 @@ _ROW_PARSERS: Mapping[ExplorerView, _RowParser] = {
     ExplorerView.CONFIGMAPS: _parse_configmap,
     ExplorerView.NAMESPACES: _parse_namespace,
     ExplorerView.CRDS: _parse_crd,
+    ExplorerView.JOBS: lambda raw, ctx: parse_job(raw, ctx.now),
+    ExplorerView.CRONJOBS: lambda raw, ctx: parse_cronjob(raw, ctx.now),
+    ExplorerView.DAEMONSETS: lambda raw, ctx: parse_daemonset(raw, ctx.now),
+    ExplorerView.REPLICASETS: lambda raw, ctx: parse_replicaset(raw, ctx.now),
+    ExplorerView.NODES: lambda raw, ctx: parse_node(raw, ctx.now, metrics=ctx.node_metrics),
+    ExplorerView.INGRESSES: lambda raw, ctx: parse_ingress(raw, ctx.now),
+    ExplorerView.HPA: lambda raw, ctx: parse_hpa(raw, ctx.now),
+    ExplorerView.PV: lambda raw, ctx: parse_pv(raw, ctx.now),
+    ExplorerView.STORAGECLASSES: lambda raw, ctx: parse_storageclass(raw, ctx.now),
+    ExplorerView.ENDPOINTS: lambda raw, ctx: parse_endpointslice(raw, ctx.now),
+    ExplorerView.PDB: lambda raw, ctx: parse_pdb(raw, ctx.now),
+    ExplorerView.NETPOL: lambda raw, ctx: parse_netpol(raw, ctx.now),
+    ExplorerView.SERVICEACCOUNTS: lambda raw, ctx: parse_serviceaccount(raw, ctx.now),
+    ExplorerView.ROLES: lambda raw, ctx: parse_role(raw, ctx.now),
+    ExplorerView.CLUSTERROLES: lambda raw, ctx: parse_clusterrole(raw, ctx.now),
+    ExplorerView.ROLEBINDINGS: lambda raw, ctx: parse_rolebinding(raw, ctx.now),
+    ExplorerView.CLUSTERROLEBINDINGS: lambda raw, ctx: parse_clusterrolebinding(raw, ctx.now),
 }
 
 
@@ -652,6 +762,7 @@ def parse_row(
     current_namespace: str | None = None,
     hidden_patterns: Sequence[str] = (),
     metrics: Mapping[str, Mapping[str, str]] | None = None,
+    node_metrics: Mapping[str, str] | None = None,
 ) -> ResourceRow | None:
     """Parse one raw API object into a typed row (``None`` when unusable)."""
     resolved_now = datetime.now(UTC) if now is None else now
@@ -668,6 +779,7 @@ def parse_row(
         current_namespace=current_namespace,
         hidden_patterns=hidden_patterns,
         metrics=metrics,
+        node_metrics=node_metrics,
     )
     return parser(raw, context)
 
@@ -717,6 +829,21 @@ async def _pod_metrics(
     return collected
 
 
+async def _node_metrics(client: KubeTransport) -> dict[str, Mapping[str, str]]:
+    """Node metrics by node name (empty when metrics-server is unavailable)."""
+    if client.metrics_unavailable_until > time.monotonic():
+        return {}
+    try:
+        payload = await client.get_json(f"{METRICS_API}/nodes")
+    except KubeApiError as error:
+        if error.status in (403, 404):
+            client.metrics_unavailable_until = time.monotonic() + METRICS_RETRY_SECONDS
+        else:
+            logger.debug("Node metrics unavailable: %s", error.message)
+        return {}
+    return parse_node_metrics(payload)
+
+
 async def list_resources(
     client: KubeTransport,
     view: ViewId,
@@ -726,6 +853,8 @@ async def list_resources(
     hidden_patterns: Sequence[str] = (),
     show_hidden: bool = False,
     container_pod_name: str | None = None,
+    label_selector: str | None = None,
+    field_selector: str | None = None,
 ) -> ListResult[ResourceRow]:
     """List one explorer view for a namespace (or all namespaces when ``None``)."""
     if view == ExplorerView.CONTEXTS:
@@ -736,15 +865,19 @@ async def list_resources(
     if view == ExplorerView.CONTAINERS:
         return await _list_containers(client, namespace, pod_name=container_pod_name)
     path = resource_path(spec, namespace)
-    list_coro = (
-        client.get_json(path, params=dict(spec.list_params))
-        if spec.list_params
-        else client.get_json(path)
-    )
+    params: dict[str, str] = dict(spec.list_params)
+    if label_selector is not None and label_selector != "":
+        params["labelSelector"] = label_selector
+    if field_selector is not None and field_selector != "":
+        params["fieldSelector"] = field_selector
+    list_coro = client.get_json(path, params=params) if params else client.get_json(path)
     metrics: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None
+    node_metrics: Mapping[str, Mapping[str, str]] | None = None
     payload: dict[str, object]
     if view == ExplorerView.PODS:
         payload, metrics = await asyncio.gather(list_coro, _pod_metrics(client, namespace))
+    elif view == ExplorerView.NODES:
+        payload, node_metrics = await asyncio.gather(list_coro, _node_metrics(client))
     else:
         payload = await list_coro
     if not isinstance(view, ExplorerView):
@@ -765,6 +898,36 @@ async def list_resources(
                 resource_version=_resource_version(payload),
                 raw_by_key=extra_raw,
             )
+    items, raw_by_key = _parse_listed_rows(
+        view,
+        payload,
+        spec,
+        namespace,
+        current_namespace=current_namespace,
+        hidden_patterns=hidden_patterns,
+        show_hidden=show_hidden,
+        metrics=metrics,
+        node_metrics=node_metrics,
+    )
+    return ListResult(
+        items=items,
+        resource_version=_resource_version(payload),
+        raw_by_key=raw_by_key,
+    )
+
+
+def _parse_listed_rows(
+    view: ViewId,
+    payload: Mapping[str, object],
+    spec: ResourceApiSpec,
+    namespace: str | None,
+    *,
+    current_namespace: str | None,
+    hidden_patterns: Sequence[str],
+    show_hidden: bool,
+    metrics: Mapping[str, Mapping[str, Mapping[str, str]]] | None,
+    node_metrics: Mapping[str, Mapping[str, str]] | None,
+) -> tuple[list[ResourceRow], dict[str, dict[str, object]]]:
     items: list[ResourceRow] = []
     raw_by_key: dict[str, dict[str, object]] = {}
     for entry in _seq(payload.get("items")):
@@ -777,6 +940,7 @@ async def list_resources(
             else name
         )
         usage = None if metrics is None or metrics_key is None else metrics.get(metrics_key)
+        node_usage = None if node_metrics is None or name is None else node_metrics.get(name)
         try:
             row = parse_row(
                 view,
@@ -784,6 +948,7 @@ async def list_resources(
                 current_namespace=current_namespace,
                 hidden_patterns=hidden_patterns,
                 metrics=usage,
+                node_metrics=node_usage,
             )
         except (KeyError, TypeError, ValueError) as error:
             logger.warning(
@@ -799,11 +964,7 @@ async def list_resources(
                     f"{row_ns}/{name}" if namespace is None and spec.namespaced and row_ns else name
                 )
                 raw_by_key[raw_key] = dict(raw)
-    return ListResult(
-        items=items,
-        resource_version=_resource_version(payload),
-        raw_by_key=raw_by_key,
-    )
+    return items, raw_by_key
 
 
 async def _list_containers(
@@ -1155,6 +1316,8 @@ async def list_pods_for_workload(
     selector = ",".join(
         f"{key}={value}" for key, value in sorted(labels.items()) if isinstance(value, str)
     )
+    if not selector and view is ExplorerView.JOBS:
+        selector = f"job-name={name}"
     if not selector:
         return []
     payload = await client.get_json(
@@ -1186,6 +1349,10 @@ async def get_pod_workload(
         return (ExplorerView.DEPLOYMENTS, name)
     if kind == "StatefulSet":
         return (ExplorerView.STATEFULSETS, name)
+    if kind == "DaemonSet":
+        return (ExplorerView.DAEMONSETS, name)
+    if kind == "Job":
+        return (ExplorerView.JOBS, name)
     if kind != "ReplicaSet":
         return None
     replica_set = await client.get_json(f"{APPS_API}/namespaces/{namespace}/replicasets/{name}")
@@ -1193,6 +1360,38 @@ async def get_pod_workload(
     if parent is None or parent[0] != "Deployment":
         return None
     return (ExplorerView.DEPLOYMENTS, parent[1])
+
+
+async def trigger_cronjob(
+    client: KubeTransport,
+    namespace: str,
+    name: str,
+    *,
+    raw_cronjob: Mapping[str, object] | None = None,
+) -> str:
+    """Create a Job from a CronJob's jobTemplate, returning its name."""
+    raw = (
+        await read_resource_raw(client, ExplorerView.CRONJOBS, namespace, name)
+        if raw_cronjob is None
+        else raw_cronjob
+    )
+    manifest = build_cronjob_manual_job(raw)
+    created = await client.post_json(f"{BATCH_API}/namespaces/{namespace}/jobs", manifest)
+    return _str(_get(created, "metadata", "name")) or str(_get(manifest, "metadata", "name"))
+
+
+async def set_cronjob_suspended(
+    client: KubeTransport,
+    namespace: str,
+    name: str,
+    *,
+    suspend: bool,
+) -> dict[str, object]:
+    """Patch a CronJob's ``spec.suspend`` flag."""
+    return await client.patch_json(
+        resource_path(resource_spec(ExplorerView.CRONJOBS), namespace, name),
+        {"spec": {"suspend": suspend}},
+    )
 
 
 def _render_block(title: str, fields: Sequence[tuple[str, str]]) -> str:
@@ -1239,8 +1438,37 @@ def _workload_fields(row: DeploymentRow | StatefulSetRow) -> list[tuple[str, str
     ]
 
 
+def _special_detail_fields(row: ResourceRow) -> list[tuple[str, str]] | None:
+    match row:
+        case JobRow() | CronJobRow() | DaemonSetRow() | ReplicaSetRow():
+            return workload_detail_fields(row)
+        case (
+            NodeRow()
+            | IngressRow()
+            | HpaRow()
+            | PvRow()
+            | StorageClassRow()
+            | EndpointSliceRow()
+            | PdbRow()
+            | NetPolRow()
+            | ServiceAccountRow()
+            | RoleRow()
+            | ClusterRoleRow()
+            | RoleBindingRow()
+            | ClusterRoleBindingRow()
+        ):
+            return cluster_detail_fields(row)
+        case CustomRow():
+            return list(row.details) or [("kind", row.kind)]
+        case _:
+            return None
+
+
 def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
     """The label/value pairs of the detail pane for one row variant."""
+    special = _special_detail_fields(row)
+    if special is not None:
+        return special
     match row:
         case PodRow():
             fields = [
@@ -1319,10 +1547,10 @@ def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
                 ("scope", row.scope),
                 ("age", format_age(row.age_seconds)),
             ]
-        case CustomRow():
-            fields = list(row.details) or [("kind", row.kind)]
-        case _:
+        case ContextRow():
             fields = _context_fields(row)
+        case _:
+            fields = [("kind", str(row.kind))]
     return fields
 
 

@@ -1,0 +1,65 @@
+name: PR Artifacts
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches-ignore:
+      - pr-artifacts
+
+concurrency:
+  group: pr-artifacts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-extras
+
+      - name: Install pinned terminal-use (tu)
+        run: |
+          uv run python scripts/install_tu.py --dest "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Capture TUI screenshots
+        env:
+          KUNO_REQUIRE_TU: "1"
+        run: uv run python scripts/capture_pr_screenshots.py --out-dir "$RUNNER_TEMP/pr-artifacts"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pr-screenshots
+          path: ${{ runner.temp }}/pr-artifacts/*.png
+          retention-days: 14
+
+      - name: Post PR artifact screenshots
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: gavv/pull-request-artifacts@93f32f061d1fabdb41104db2493f2260c7db774f # v2.1.0
+        with:
+          commit: ${{ github.event.pull_request.head.sha }}
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          artifacts-branch: pr-artifacts
+          artifacts-prefix: "pr-${{ github.event.number }}/"
+          comment-title: "TUI Screenshots"
+          comment-style: list
+          artifacts: |-
+            ${{ runner.temp }}/pr-artifacts/wave2-nodes.png
+            ${{ runner.temp }}/pr-artifacts/wave2-node-pods.png
+            ${{ runner.temp }}/pr-artifacts/wave2-workloads-drilldown.png
+            ${{ runner.temp }}/pr-artifacts/wave2-ingresses.png
+            ${{ runner.temp }}/pr-artifacts/wave2-rbac.png
+            ${{ runner.temp }}/pr-artifacts/wave2-cronjobs.png
