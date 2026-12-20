@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING, cast
@@ -1220,6 +1221,8 @@ async def test_selectorless_service_and_backendless_ingress_fall_back(
 def _require_extras() -> None:
     installed = {ep.name for ep in entry_points(group=ENTRY_POINT_GROUP)}
     if "argocd" not in installed:
+        if os.environ.get("KUNO_REQUIRE_EXTRAS") == "1":
+            pytest.fail("argocd extra not installed")
         pytest.skip("argocd extra not installed")
 
 

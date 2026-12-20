@@ -26,6 +26,8 @@ from typing_extensions import override
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
+pytestmark = pytest.mark.terminal
+
 JsonObject = dict[str, Any]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

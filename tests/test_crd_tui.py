@@ -26,6 +26,8 @@ from typing_extensions import override
 if TYPE_CHECKING:
     from collections.abc import Generator
 
+pytestmark = pytest.mark.terminal
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 NAMESPACE = "storefront"
 CONTEXT_NAME = "demo-cluster"
