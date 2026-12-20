@@ -29,12 +29,25 @@ class KunoConfig:
     default_namespace: str | None = None
     hidden_namespaces: tuple[str, ...] = ()
     hidden_namespaces_by_context: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    read_only: bool = False
+    read_only_by_context: dict[str, bool] = field(default_factory=dict)
 
 
 def effective_hidden_namespaces(config: KunoConfig, context: str | None) -> tuple[str, ...]:
     """Hidden namespaces for ``context``; a per-context override wins even when empty."""
     override = config.hidden_namespaces_by_context.get(context) if context is not None else None
     return config.hidden_namespaces if override is None else override
+
+
+def effective_read_only(
+    config: KunoConfig, context: str | None, *, cli_read_only: bool = False
+) -> bool:
+    """Effective read-only mode for ``context``; the CLI flag always wins."""
+    if cli_read_only:
+        return True
+    if context is not None and context in config.read_only_by_context:
+        return config.read_only_by_context[context]
+    return config.read_only
 
 
 def load_config(path: Path | None = None) -> KunoConfig:
@@ -46,6 +59,7 @@ def load_config(path: Path | None = None) -> KunoConfig:
         return KunoConfig(path=config_path)
     ui, logs = _dict(data.get("ui")), _dict(data.get("logs"))
     defaults, namespaces = _dict(data.get("defaults")), _dict(data.get("namespaces"))
+    safety, contexts = _dict(data.get("safety")), _dict(data.get("contexts"))
     return KunoConfig(
         path=config_path,
         theme=_text(ui.get("theme")) or DEFAULT_THEME,
@@ -57,6 +71,8 @@ def load_config(path: Path | None = None) -> KunoConfig:
         default_namespace=_text(defaults.get("namespace")),
         hidden_namespaces=_strings(namespaces.get("hidden")),
         hidden_namespaces_by_context=_hidden_overrides(namespaces),
+        read_only=safety.get("read_only") is True,
+        read_only_by_context=_read_only_overrides(contexts),
     )
 
 
@@ -89,6 +105,8 @@ def merge_startup_config(config: KunoConfig, cli_config: StartupConfig) -> Start
     return StartupConfig(
         context=_text(cli_config.context) or _text(config.default_context),
         namespace=_text(cli_config.namespace) or _text(config.default_namespace),
+        all_namespaces=cli_config.all_namespaces,
+        read_only=cli_config.read_only,
     )
 
 
@@ -113,6 +131,11 @@ def _format_config(config: KunoConfig) -> str:
     for context, hidden in config.hidden_namespaces_by_context.items():
         table = f"[namespaces.context_overrides.{_toml_string(context)}]"
         lines.extend(["", table, f"hidden = {_toml_array(hidden)}"])
+    if config.read_only:
+        lines.extend(["", "[safety]", "read_only = true"])
+    for context, read_only in config.read_only_by_context.items():
+        table = f"[contexts.{_toml_string(context)}]"
+        lines.extend(["", table, f"read_only = {str(read_only).lower()}"])
     lines.append("")
     return "\n".join(lines)
 
@@ -156,4 +179,13 @@ def _hidden_overrides(namespaces: dict[str, object]) -> dict[str, tuple[str, ...
         table = _dict(entry)
         if isinstance(table.get("hidden"), list):
             overrides[context] = _strings(table.get("hidden"))
+    return overrides
+
+
+def _read_only_overrides(contexts: dict[str, object]) -> dict[str, bool]:
+    overrides: dict[str, bool] = {}
+    for context, entry in contexts.items():
+        value = _dict(entry).get("read_only")
+        if isinstance(value, bool):
+            overrides[context] = value
     return overrides

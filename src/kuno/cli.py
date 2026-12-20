@@ -49,6 +49,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Kubernetes namespace to use",
     )
     parser.add_argument(
+        "-A",
+        "--all-namespaces",
+        dest="all_namespaces",
+        action="store_true",
+        help="List resources across all namespaces",
+    )
+    parser.add_argument(
+        "--readonly",
+        "--read-only",
+        dest="read_only",
+        action="store_true",
+        help="Disable mutating actions",
+    )
+    parser.add_argument(
         "-d",
         "--debug",
         action="store_true",
@@ -62,8 +76,18 @@ def parse_args(argv: Sequence[str] | None = None) -> tuple[StartupConfig, bool]:
     parsed = parser.parse_args(argv)
     context = _unique_value(parser, _option(parsed, "contexts"), "context")
     namespace = _unique_value(parser, _option(parsed, "namespaces"), "namespace")
+    all_namespaces = _option(parsed, "all_namespaces") is True
+    read_only = _option(parsed, "read_only") is True
     debug = _option(parsed, "debug")
-    return StartupConfig(context=context, namespace=namespace), debug is True
+    return (
+        StartupConfig(
+            context=context,
+            namespace=namespace,
+            all_namespaces=all_namespaces,
+            read_only=read_only,
+        ),
+        debug is True,
+    )
 
 
 def main(argv: Sequence[str] | None = None, config: KunoConfig | None = None) -> int:

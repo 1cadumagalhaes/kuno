@@ -282,3 +282,20 @@ async def test_sync_seeds_auto_width_columns_before_idle() -> None:
         )
 
         assert "argoproj.io" in table.render_line(1).text
+
+
+async def test_sync_updates_auto_width_columns_on_cell_change() -> None:
+    app = TableApp()
+    async with app.run_test() as pilot:
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        auto_columns = [ColumnDef[Row]("Value", None, "value", _status_cell)]
+        sync.setup_columns(name_width=16, columns=auto_columns, name_extractor=_name_cell)
+
+        sync.sync([Row("token", "", "••••••••")], key_fn=_key, pending=set())
+        await pilot.pause()
+
+        sync.sync([Row("token", "", "super-secret-value-42")], key_fn=_key, pending=set())
+        assert "super-secret-value-42" in table.render_line(1).text
+        await pilot.pause()
+        assert "super-secret-value-42" in table.render_line(1).text

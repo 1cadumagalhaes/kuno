@@ -47,6 +47,7 @@ external-secrets = ["kuno-external-secrets>=0.1.0"]
 gateway-api = ["kuno-gateway-api>=0.1.0"]
 prometheus = ["kuno-prometheus>=0.1.0"]
 keda = ["kuno-keda>=0.1.0"]
+helm = ["kuno-helm>=0.1.0"]
 all = [
     "kuno-argocd>=0.1.0",
     "kuno-argo-workflows>=0.1.0",
@@ -57,6 +58,7 @@ all = [
     "kuno-gateway-api>=0.1.0",
     "kuno-prometheus>=0.1.0",
     "kuno-keda>=0.1.0",
+    "kuno-helm>=0.1.0",
 ]
 
 [build-system]
@@ -85,6 +87,7 @@ kuno-external-secrets = { workspace = true }
 kuno-gateway-api = { workspace = true }
 kuno-prometheus = { workspace = true }
 kuno-keda = { workspace = true }
+kuno-helm = { workspace = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -176,6 +179,7 @@ root = [
     "./packages/kuno-gateway-api/src",
     "./packages/kuno-prometheus/src",
     "./packages/kuno-keda/src",
+    "./packages/kuno-helm/src",
 ]
 
 [tool.ty.src]

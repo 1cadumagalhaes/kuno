@@ -102,6 +102,16 @@ class TableSync(Generic[RowT]):
         specs.extend(column.extractor(item) for column in self._columns)
         return specs
 
+    def _sync_auto_widths(self, rendered: dict[str, list[CellSpec]]) -> None:
+        for column_index, column in enumerate(self.table.ordered_columns):
+            if not column.auto_width:
+                continue
+            max_width = max(
+                (cell_len(_plain_text(specs[column_index])) for specs in rendered.values()),
+                default=0,
+            )
+            column.content_width = max(cell_len(column.label.plain), max_width)
+
     def _replace_all(self, rows: dict[str, RowT], order: list[str], pending: Set[str]) -> None:
         rendered: dict[str, list[CellSpec]] = {}
         with self._batch():
@@ -110,18 +120,13 @@ class TableSync(Generic[RowT]):
                 specs = self._row_specs(rows[key], key, pending)
                 self.table.add_row(*(cell_to_renderable(spec) for spec in specs), key=key)
                 rendered[key] = specs
-            for column_index, column in enumerate(self.table.ordered_columns):
-                if not column.auto_width:
-                    continue
-                max_width = max(
-                    (cell_len(_plain_text(specs[column_index])) for specs in rendered.values()),
-                    default=0,
-                )
-                column.content_width = max(cell_len(column.label.plain), max_width)
+            self._sync_auto_widths(rendered)
         self._rendered_cells = rendered
         self._ordered_keys = order
 
     def _update_changed(self, rows: dict[str, RowT], pending: Set[str]) -> None:
+        ordered_columns = self.table.ordered_columns
+        auto_changed = False
         with self._batch():
             for row_index, key in enumerate(self._ordered_keys):
                 specs = self._row_specs(rows[key], key, pending)
@@ -129,11 +134,20 @@ class TableSync(Generic[RowT]):
                 for column_index, spec in enumerate(specs):
                     if column_index < len(previous) and previous[column_index] == spec:
                         continue
+                    auto = (
+                        column_index < len(ordered_columns)
+                        and ordered_columns[column_index].auto_width
+                    )
                     self.table.update_cell_at(
                         Coordinate(row_index, column_index),
                         cell_to_renderable(spec),
+                        update_width=auto,
                     )
+                    if auto:
+                        auto_changed = True
                 self._rendered_cells[key] = specs
+            if auto_changed:
+                self._sync_auto_widths(self._rendered_cells)
 
     @contextmanager
     def _batch(self) -> Generator[None, None, None]:

@@ -12,6 +12,7 @@ from kuno.k8s.quantities import format_age as _age
 from kuno.k8s.quantities import format_cpu as _cpu
 from kuno.k8s.quantities import format_memory as _mem
 from kuno.k8s.quantities import format_use_req as _use
+from kuno.k8s.resources import maybe_resource_spec
 from kuno.ui.table import CellSpec, ColumnDef
 
 if TYPE_CHECKING:
@@ -32,6 +33,7 @@ ColumnSpec: TypeAlias = tuple[
 ]
 
 NAME_WIDTH = 44
+ALL_NS_NAME_WIDTH = 28
 NAME_LIMIT = 44
 SHORT_LIMIT = 40
 ERROR_STYLE = "bold red"
@@ -131,9 +133,42 @@ def _namespace_name(row: models.ResourceRow) -> CellSpec:
     return _cut(namespace.name)
 
 
+def _container_name(row: models.ContainerRow) -> CellSpec:
+    suffix = (
+        " (init)"
+        if row.container_kind == "init"
+        else " (ephemeral)"
+        if row.container_kind == "ephemeral"
+        else ""
+    )
+    if suffix:
+        return f"{_cut(row.name, NAME_LIMIT - len(suffix))}{suffix}"
+    return _cut(row.name)
+
+
 def _container_key(row: models.ResourceRow) -> str:
     container = _as(row, models.ContainerRow)
     return f"{container.pod}/{container.name}"
+
+
+def row_namespace(row: models.ResourceRow) -> str:
+    """Return the namespace of a namespaced row, or ``""`` for cluster-scoped rows."""
+    if isinstance(
+        row,
+        (
+            models.PodRow,
+            models.ContainerRow,
+            models.DeploymentRow,
+            models.StatefulSetRow,
+            models.ServiceRow,
+            models.PvcRow,
+            models.SecretRow,
+            models.ConfigMapRow,
+            models.CustomRow,
+        ),
+    ):
+        return row.namespace
+    return ""
 
 
 def _default_name(row: models.ResourceRow) -> CellSpec:
@@ -152,11 +187,13 @@ _NAMESPACES_CAP: Caps = frozenset({"toggle_hidden"})
 _READ_CAPS: Caps = frozenset({"delete", "describe", "yaml", "events"})
 _WORKLOAD_CAP: Caps = frozenset({"delete", "restart", "logs", "describe", "yaml", "events"})
 _TITLES: Mapping[models.ExplorerView, str] = {
+    models.ExplorerView.CONFIGMAPS: "ConfigMaps",
     models.ExplorerView.CRDS: "CRDs",
     models.ExplorerView.STATEFULSETS: "StatefulSets",
     models.ExplorerView.PVC: "PVC",
 }
 _INFO_TITLES: Mapping[models.ExplorerView, str] = {
+    models.ExplorerView.CONFIGMAPS: "ConfigMap Info",
     models.ExplorerView.CRDS: "CRD Info",
     models.ExplorerView.PVC: "PVC Info",
     models.ExplorerView.STATEFULSETS: "StatefulSet Info",
@@ -229,6 +266,11 @@ _SECRET_COLUMNS: tuple[ColumnSpec[models.SecretRow], ...] = (
     ("Immutable", "immutable", lambda r: "yes" if r.immutable else "no", None),
     ("Age", "age", lambda r: _age(r.age_seconds), lambda r: _secs(r.age_seconds)),
 )
+_CONFIGMAP_COLUMNS: tuple[ColumnSpec[models.ConfigMapRow], ...] = (
+    ("Data", "data", lambda r: str(r.data_items), None),
+    ("Immutable", "immutable", lambda r: "yes" if r.immutable else "no", None),
+    ("Age", "age", lambda r: _age(r.age_seconds), lambda r: _secs(r.age_seconds)),
+)
 _CRD_COLUMNS: tuple[ColumnSpec[models.CrdRow], ...] = (
     ("Group", "group", lambda r: _cut(r.group, SHORT_LIMIT), lambda r: r.group),
     ("Version", "version", lambda r: r.version, None),
@@ -272,6 +314,7 @@ VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
         _CONTAINERS_CAP,
         models.ContainerRow,
         _CONTAINER_COLUMNS,
+        name_cell=_container_name,
         key_fn=_container_key,
     ),
     View.CONTEXTS: _build(View.CONTEXTS, _NO_CAPS, models.ContextRow, _CONTEXT_COLUMNS),
@@ -292,6 +335,7 @@ VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
     View.SERVICES: _build(View.SERVICES, _READ_CAPS, models.ServiceRow, _SERVICE_COLUMNS),
     View.PVC: _build(View.PVC, _READ_CAPS, models.PvcRow, _PVC_COLUMNS),
     View.SECRETS: _build(View.SECRETS, _READ_CAPS, models.SecretRow, _SECRET_COLUMNS),
+    View.CONFIGMAPS: _build(View.CONFIGMAPS, _READ_CAPS, models.ConfigMapRow, _CONFIGMAP_COLUMNS),
 }
 
 
@@ -316,26 +360,52 @@ def _custom_sort(key: str) -> SortKey:
     return sort_key
 
 
-def view_spec(view: models.ViewId) -> ViewSpec:
+def _with_namespace_column(spec: ViewSpec) -> ViewSpec:
+    ns_col: ColumnDef[models.ResourceRow] = ColumnDef("Namespace", None, "namespace", row_namespace)
+    base_key = spec.key_fn
+
+    def _ns_key(row: models.ResourceRow) -> str:
+        ns = row_namespace(row)
+        base = base_key(row)
+        return f"{ns}/{base}" if ns else base
+
+    return ViewSpec(
+        view=spec.view,
+        title=spec.title,
+        info_title=spec.info_title,
+        singular=spec.singular,
+        columns=(ns_col, *spec.columns),
+        name_cell=spec.name_cell,
+        key_fn=_ns_key,
+        sort_keys={"namespace": row_namespace, **spec.sort_keys},
+        capabilities=spec.capabilities,
+    )
+
+
+def view_spec(view: models.ViewId, *, all_namespaces: bool = False) -> ViewSpec:
     """Return the :class:`ViewSpec` for a built-in, extra, or dynamic CRD view."""
     if isinstance(view, models.ExplorerView):
-        return VIEW_SPECS[view]
-    extra = get_registry().get_view(view)
-    if extra is None:
-        raise KeyError(f"Unknown view: {view}")
-    sorts: dict[str, SortKey] = {"name": lambda row: row.name.lower()}
-    sorts.update({col.key: _custom_sort(col.key) for col in extra.columns if col.sortable})
-    columns = tuple(
-        ColumnDef(col.title, None, col.key, _custom_cell(col.key)) for col in extra.columns
-    )
-    return ViewSpec(
-        view=extra.view_id,
-        title=extra.title,
-        info_title=f"{extra.singular.title()} Info",
-        singular=extra.singular,
-        columns=columns,
-        name_cell=_custom_name,
-        key_fn=_default_key,
-        sort_keys=sorts,
-        capabilities=extra.capabilities,
-    )
+        spec = VIEW_SPECS[view]
+    else:
+        extra = get_registry().get_view(view)
+        if extra is None:
+            raise KeyError(f"Unknown view: {view}")
+        sorts: dict[str, SortKey] = {"name": lambda row: row.name.lower()}
+        sorts.update({col.key: _custom_sort(col.key) for col in extra.columns if col.sortable})
+        columns = tuple(
+            ColumnDef(col.title, None, col.key, _custom_cell(col.key)) for col in extra.columns
+        )
+        spec = ViewSpec(
+            view=extra.view_id,
+            title=extra.title,
+            info_title=f"{extra.singular.title()} Info",
+            singular=extra.singular,
+            columns=columns,
+            name_cell=_custom_name,
+            key_fn=_default_key,
+            sort_keys=sorts,
+            capabilities=extra.capabilities,
+        )
+    if all_namespaces and (api := maybe_resource_spec(view)) is not None and api.namespaced:
+        return _with_namespace_column(spec)
+    return spec

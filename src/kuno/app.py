@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -10,7 +11,13 @@ from textual.screen import ModalScreen
 from typing_extensions import override
 
 from kuno.commands import active_command_specs
-from kuno.config import DEFAULT_CONFIG_PATH, DEFAULT_THEME, KunoConfig, save_config
+from kuno.config import (
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_THEME,
+    KunoConfig,
+    effective_read_only,
+    save_config,
+)
 from kuno.ext import load_extras
 from kuno.k8s.client import KubeClient
 from kuno.k8s.kubeconfig import (
@@ -113,11 +120,24 @@ class KunoApp(App[None]):
         """Load the reachable contexts and the startup target, reporting failures."""
         try:
             self.available_contexts = load_available_context_names()
-            self.resolved_startup_config = resolve_startup_targets(self.startup_config)
+            resolved = resolve_startup_targets(self.startup_config)
+            self.resolved_startup_config = replace(
+                resolved,
+                all_namespaces=self.startup_config.all_namespaces,
+                read_only=self.startup_config.read_only,
+            )
         except UnknownContextError as error:
             self.notify(str(error), severity="error", timeout=10)
             return False
         return True
+
+    def is_read_only(self, context: str | None = None) -> bool:
+        """Return whether ``context`` (or the active target context) is read-only."""
+        active = self.resolved_startup_config or self.startup_config
+        target_context = active.context if context is None else context
+        return effective_read_only(
+            self.kuno_config, target_context, cli_read_only=self.startup_config.read_only
+        )
 
     def client(self, context: str) -> KubeClient:
         """Return the pooled client for ``context``, connecting it on first use."""

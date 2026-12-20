@@ -58,6 +58,7 @@ class SwitchContextCmd:
 @dataclass(frozen=True, slots=True)
 class SwitchNamespaceCmd:
     namespace: str | None
+    all_namespaces: bool = False
     kind: Literal["switch-namespace"] = "switch-namespace"
 
 
@@ -116,6 +117,8 @@ def _context(argument: str | None) -> Command:
 
 
 def _namespace(argument: str | None) -> Command:
+    if argument is not None and argument.strip().lower() in {"all", "-a", "*"}:
+        return SwitchNamespaceCmd(namespace=None, all_namespaces=True)
     return SwitchNamespaceCmd(namespace=argument)
 
 
@@ -138,6 +141,12 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         _fixed(ClearPodsCmd("Succeeded")),
     ),
     CommandSpec("config", "Open the kuno config file", _fixed(SimpleCmd("config"))),
+    CommandSpec(
+        "configmaps",
+        "List configmaps",
+        _fixed(SwitchViewCmd(ExplorerView.CONFIGMAPS)),
+        aliases=("cm",),
+    ),
     CommandSpec(
         "containers",
         "Show containers of the selected pod",
@@ -311,7 +320,11 @@ def suggest_commands(
     if spec is None:
         return []
     taken = rest.strip().lower()
-    values = {"context": contexts, "namespace": namespaces, "theme": themes}.get(spec.argument, ())
+    values: Sequence[str] = {"context": contexts, "namespace": namespaces, "theme": themes}.get(
+        spec.argument, ()
+    )
+    if spec.argument == "namespace" and all(value.lower() != "all" for value in values):
+        values = ("all", *values)
     matches = [f"{prefix}{token} {value}" for value in values if value.lower().startswith(taken)]
     if not taken and spec.argument in ("namespace", "theme"):
         matches.insert(0, f"{prefix}{token}")

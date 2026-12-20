@@ -205,6 +205,7 @@ _WORKFLOWS_SPEC = ExtraResourceSpec(
             key="l",
             label="Logs",
             refresh_after=False,
+            mutating=False,
             handler=_open_workflow_logs,
         ),
     ),

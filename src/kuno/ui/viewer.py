@@ -16,13 +16,17 @@ from typing_extensions import override
 
 from kuno.k8s.client import KubeApiError
 from kuno.k8s.quantities import format_age
-from kuno.k8s.resources import render_event_details
+from kuno.k8s.resources import (
+    decode_secret_entries,
+    format_configmap_entries,
+    render_event_details,
+)
 from kuno.models import EventSummary
 from kuno.ui.chrome import KunoScreen
 from kuno.ui.table import ColumnDef, TableSync
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from textual.app import ComposeResult
     from textual.binding import BindingType
@@ -31,6 +35,8 @@ if TYPE_CHECKING:
     from textual.widget import Widget
 
 _KEY_RE = re.compile(r"^\s*(?:-\s+)?[\w\"'][^:]*:")
+_MASK = "••••••••"
+_PREVIEW_LIMIT = 80
 _SCROLL_BINDINGS: tuple[BindingType, ...] = (
     ("j", "scroll('down')", ""),
     ("k", "scroll('up')", ""),
@@ -60,6 +66,11 @@ def _haystack(event: EventSummary) -> str:
 def _event_line(event: EventSummary) -> str:
     age = f"{format_age(event.age_seconds):>10}"
     return f"{age} {event.event_type:>7} {event.reason:<16} {event.count:>4} {event.message}"
+
+
+def _single_line_preview(value: str, limit: int = _PREVIEW_LIMIT) -> str:
+    collapsed = " ".join(value.splitlines()) if "\n" in value or "\r" in value else value
+    return collapsed if len(collapsed) <= limit else f"{collapsed[: limit - 3]}..."
 
 
 class SearchableScreen(KunoScreen[None]):
@@ -154,6 +165,7 @@ class ManifestScreen(SearchableScreen):
     BINDINGS: ClassVar[list[BindingType]] = [
         ("y", "copy", "Copy"),
         ("r", "reload", "Reload"),
+        ("m", "toggle_managed_fields", "Managed"),
         ("bracketleft", "jump_key(-1)", ""),
         Binding("bracketright", "jump_key(1)", "Next key", key_display="]"),
         *_SCROLL_BINDINGS,
@@ -165,12 +177,22 @@ class ManifestScreen(SearchableScreen):
         yaml_content: str,
         resource_name: str,
         reload_fn: Callable[[], Awaitable[str]] | None = None,
+        raw_yaml_content: str | None = None,
+        syntax_name: str = "yaml",
+        kind_label: str = "YAML",
+        reload_pair_fn: Callable[[], Awaitable[tuple[str, str]]] | None = None,
     ) -> None:
         super().__init__()
-        self._kind = "YAML"
+        self._kind = kind_label
+        self._base_kind = kind_label
+        self._syntax_name = syntax_name
         self._resource = resource_name
+        self._clean_yaml = yaml_content
+        self._raw_yaml = raw_yaml_content
+        self._show_managed_fields = False
         self._yaml = yaml_content
         self._reload_fn = reload_fn
+        self._reload_pair_fn = reload_pair_fn
         self._lines = yaml_content.splitlines()
         self._keys = [i for i, line in enumerate(self._lines) if _KEY_RE.match(line)]
         self._key_cursor = -1
@@ -199,7 +221,11 @@ class ManifestScreen(SearchableScreen):
             self._highlight, self._theme = line, theme
             marks = set() if line is None else {line + 1}
             self._syntax = Syntax(
-                self._yaml, "yaml", theme=theme, line_numbers=True, highlight_lines=marks
+                self._yaml,
+                self._syntax_name,
+                theme=theme,
+                line_numbers=True,
+                highlight_lines=marks,
             )
             self._output.update(self._syntax)
         if line is not None:
@@ -209,9 +235,36 @@ class ManifestScreen(SearchableScreen):
         """Re-render the syntax block so it picks up the new theme colours."""
         self.reveal(self._highlight)
 
+    def _has_managed_fields_toggle(self) -> bool:
+        return self._raw_yaml is not None and self._raw_yaml != self._clean_yaml
+
+    def _apply_yaml_content(self) -> None:
+        self._yaml = (
+            self._raw_yaml
+            if self._show_managed_fields and self._raw_yaml is not None
+            else self._clean_yaml
+        )
+        self._lines = self._yaml.splitlines()
+        self._keys = [i for i, line in enumerate(self._lines) if _KEY_RE.match(line)]
+        self._key_cursor = -1
+        self._syntax = None
+        title_kind = f"{self._base_kind} (full)" if self._show_managed_fields else self._base_kind
+        self._panel.border_title = f"{title_kind} — {self._resource}"
+        self.apply_search(self._search.value.strip().lower())
+
     @override
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        return self._reload_fn is not None if action == "reload" else True
+        if action == "toggle_managed_fields":
+            return self._has_managed_fields_toggle()
+        if action == "reload":
+            return self._reload_fn is not None or self._reload_pair_fn is not None
+        return True
+
+    def action_toggle_managed_fields(self) -> None:
+        if not self._has_managed_fields_toggle():
+            return
+        self._show_managed_fields = not self._show_managed_fields
+        self._apply_yaml_content()
 
     def action_copy(self) -> None:
         self.app.copy_to_clipboard(self._yaml)
@@ -219,6 +272,20 @@ class ManifestScreen(SearchableScreen):
 
     @work(exclusive=True, group="manifest-reload")
     async def action_reload(self) -> None:
+        if self._reload_pair_fn is not None:
+            try:
+                clean, raw = await self._reload_pair_fn()
+            except KubeApiError as error:
+                self.notify(str(error), severity="error")
+                return
+            self._clean_yaml = clean
+            self._raw_yaml = raw
+            if not self._has_managed_fields_toggle():
+                self._show_managed_fields = False
+            self._apply_yaml_content()
+            self.refresh_bindings()
+            self.notify("Reloaded YAML")
+            return
         if self._reload_fn is None:
             return
         try:
@@ -226,12 +293,9 @@ class ManifestScreen(SearchableScreen):
         except KubeApiError as error:
             self.notify(str(error), severity="error")
             return
-        self._yaml = content
-        self._lines = content.splitlines()
-        self._keys = [i for i, line in enumerate(self._lines) if _KEY_RE.match(line)]
-        self._key_cursor = -1
-        self._syntax = None
-        self.apply_search(self._search.value.strip().lower())
+        self._clean_yaml = content
+        self._show_managed_fields = False
+        self._apply_yaml_content()
         self.notify("Reloaded YAML")
 
     def action_jump_key(self, step: int) -> None:
@@ -406,3 +470,233 @@ class EventsScreen(SearchableScreen):
     def action_edge(self, edge: str) -> None:
         last = max(len(self._events) - 1, 0)
         self._table.move_cursor(row=0 if edge == "top" else last, animate=False)
+
+
+_KeyValueEntry = tuple[str, str, bool]
+
+
+class _KeyValueScreen(SearchableScreen):
+    """Shared table + detail pane scaffold for Secret and ConfigMap entry viewers."""
+
+    def __init__(
+        self,
+        *,
+        kind: str,
+        resource_name: str,
+        entries: list[_KeyValueEntry],
+        value_column_name: str,
+        table_id: str,
+        detail_id: str,
+        detail_panel_id: str,
+        show_detail_by_default: bool,
+    ) -> None:
+        super().__init__()
+        self._kind = kind
+        self._resource = resource_name
+        self._value_column_name = value_column_name
+        self._show_detail_by_default = show_detail_by_default
+        self._all: list[_KeyValueEntry] = list(entries)
+        self._entries: list[_KeyValueEntry] = list(entries)
+        self._table = DataTable[str | Text](id=table_id, classes="main-panel")
+        self._sync = TableSync[_KeyValueEntry](self._table)
+        self._panel = self._table
+        self._detail = Static("(no entry selected)", id=detail_id, markup=False)
+        self._detail_panel = Vertical(
+            ScrollableContainer(self._detail), id=detail_panel_id, classes="side-panel"
+        )
+
+    def _format_table_value(self, entry: _KeyValueEntry) -> str:
+        return _single_line_preview(entry[1])
+
+    def _format_detail_value(self, entry: _KeyValueEntry) -> str:
+        return entry[1]
+
+    @override
+    def compose(self) -> ComposeResult:
+        yield from self.compose_header()
+        yield self._controls
+        with Horizontal(classes="viewer-body"):
+            yield self._table
+            yield self._detail_panel
+        yield Footer()
+
+    @override
+    def on_mount(self) -> None:
+        super().on_mount()
+        self._table.cursor_type = "row"
+        self._table.zebra_stripes = True
+        self._detail_panel.border_title = "Detail"
+        self._detail_panel.display = self._show_detail_by_default
+        columns: tuple[ColumnDef[_KeyValueEntry], ...] = (
+            ColumnDef(self._value_column_name, None, "value", self._format_table_value),
+        )
+        self._sync.setup_columns(28, columns, lambda entry: entry[0])
+        first_column = next(iter(self._table.ordered_columns), None)
+        if first_column is not None:
+            first_column.label = Text("Key")
+        self.sync_rows()
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        self.show_row(event.cursor_row)
+
+    def sync_rows(self) -> None:
+        self._sync.sync(self._entries, lambda entry: entry[0], set())
+        self.show_row(self._table.cursor_row)
+
+    def _selected_entry(self) -> _KeyValueEntry | None:
+        row = self._table.cursor_row
+        if 0 <= row < len(self._entries):
+            return self._entries[row]
+        return None
+
+    def show_row(self, row: int) -> None:
+        if 0 <= row < len(self._entries):
+            entry = self._entries[row]
+            self._detail.update(f"{entry[0]}\n\n{self._format_detail_value(entry)}")
+        else:
+            self._detail.update("(no entry selected)")
+
+    def action_copy(self) -> None:
+        entry = self._selected_entry()
+        if entry is None:
+            return
+        key, value, is_binary = entry
+        if is_binary:
+            self.notify(f"Cannot copy binary value for {key}", severity="warning")
+            return
+        self.app.copy_to_clipboard(value)
+        self.notify(f"Copied {key}")
+
+    def action_move(self, step: int) -> None:
+        if self._entries:
+            row = max(0, min(self._table.cursor_row + step, len(self._entries) - 1))
+            self._table.move_cursor(row=row, animate=False)
+
+    @override
+    def action_edge(self, edge: str) -> None:
+        last = max(len(self._entries) - 1, 0)
+        self._table.move_cursor(row=0 if edge == "top" else last, animate=False)
+
+
+class SecretDecodeScreen(_KeyValueScreen):
+    """Secret key/value viewer with masking by default and safe search."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        ("v", "toggle_reveal_all", "Reveal all"),
+        ("space", "toggle_reveal", "Reveal"),
+        ("y", "copy", "Copy"),
+        ("d", "toggle_detail", "Detail"),
+        ("j", "move(1)", ""),
+        ("k", "move(-1)", ""),
+        ("g", "edge('top')", "Top"),
+        ("G", "edge('bottom')", "Bottom"),
+    ]
+
+    def __init__(self, *, raw_secret: Mapping[str, object], resource_name: str) -> None:
+        self._reveal_all = False
+        self._revealed_keys: set[str] = set()
+        super().__init__(
+            kind="Secret",
+            resource_name=resource_name,
+            entries=decode_secret_entries(raw_secret),
+            value_column_name="Value",
+            table_id="secret-table",
+            detail_id="secret-detail-content",
+            detail_panel_id="secret-detail-panel",
+            show_detail_by_default=False,
+        )
+
+    def _is_revealed(self, key: str) -> bool:
+        return self._reveal_all or key in self._revealed_keys
+
+    def _display_value(self, entry: _KeyValueEntry) -> str:
+        key, value, is_binary = entry
+        if is_binary or self._is_revealed(key):
+            return value
+        return _MASK
+
+    @override
+    def _format_table_value(self, entry: _KeyValueEntry) -> str:
+        return _single_line_preview(self._display_value(entry))
+
+    @override
+    def _format_detail_value(self, entry: _KeyValueEntry) -> str:
+        return self._display_value(entry)
+
+    def _matches_entry(self, entry: _KeyValueEntry, term: str) -> bool:
+        if not term:
+            return True
+        key, value, is_binary = entry
+        if term in key.lower():
+            return True
+        if is_binary:
+            return term in value.lower()
+        return self._is_revealed(key) and term in value.lower()
+
+    @override
+    def apply_search(self, term: str) -> None:
+        self._entries = [entry for entry in self._all if self._matches_entry(entry, term)]
+        self.sync_rows()
+        self._match_status.update(f"{len(self._entries)}/{len(self._all)}" if term else "")
+
+    def _toggle_key(self, key: str) -> None:
+        if self._reveal_all:
+            self._reveal_all = False
+            self._revealed_keys = {entry[0] for entry in self._all if entry[0] != key}
+        elif key in self._revealed_keys:
+            self._revealed_keys.remove(key)
+        else:
+            self._revealed_keys.add(key)
+        self.apply_search(self._search.value.strip().lower())
+
+    def action_toggle_reveal(self) -> None:
+        entry = self._selected_entry()
+        if entry is not None:
+            self._toggle_key(entry[0])
+
+    def action_toggle_reveal_all(self) -> None:
+        self._reveal_all = not self._reveal_all
+        self._revealed_keys.clear()
+        self.apply_search(self._search.value.strip().lower())
+
+    def action_toggle_detail(self) -> None:
+        self._detail_panel.display = not self._detail_panel.display
+        self.show_row(self._table.cursor_row)
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key.value is not None:
+            self._toggle_key(event.row_key.value)
+
+
+class ConfigMapDataScreen(_KeyValueScreen):
+    """ConfigMap key/value viewer with single-line previews and full detail pane."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        ("y", "copy", "Copy"),
+        ("j", "move(1)", ""),
+        ("k", "move(-1)", ""),
+        ("g", "edge('top')", "Top"),
+        ("G", "edge('bottom')", "Bottom"),
+    ]
+
+    def __init__(self, *, raw_configmap: Mapping[str, object], resource_name: str) -> None:
+        super().__init__(
+            kind="ConfigMap",
+            resource_name=resource_name,
+            entries=format_configmap_entries(raw_configmap),
+            value_column_name="Preview",
+            table_id="configmap-table",
+            detail_id="configmap-detail-content",
+            detail_panel_id="configmap-detail-panel",
+            show_detail_by_default=True,
+        )
+
+    @override
+    def apply_search(self, term: str) -> None:
+        self._entries = [
+            entry
+            for entry in self._all
+            if not term or term in entry[0].lower() or term in entry[1].lower()
+        ]
+        self.sync_rows()
+        self._match_status.update(f"{len(self._entries)}/{len(self._all)}" if term else "")

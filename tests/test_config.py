@@ -11,6 +11,7 @@ from kuno.config import (
     DEFAULT_THEME,
     KunoConfig,
     effective_hidden_namespaces,
+    effective_read_only,
     load_config,
     merge_startup_config,
     save_config,
@@ -38,6 +39,8 @@ def test_load_config_returns_defaults_when_the_file_is_missing(tmp_path: Path) -
     assert config.default_namespace is None
     assert config.hidden_namespaces == ()
     assert config.hidden_namespaces_by_context == {}
+    assert config.read_only is False
+    assert config.read_only_by_context == {}
 
 
 @pytest.mark.parametrize(
@@ -275,3 +278,73 @@ def test_merge_startup_config_treats_blank_cli_values_as_absent(
 def test_merge_startup_config_keeps_absent_values_absent() -> None:
     merged = merge_startup_config(KunoConfig(path=Path("config.toml")), StartupConfig())
     assert merged == StartupConfig(context=None, namespace=None)
+
+
+def test_load_and_round_trip_read_only_settings(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "config.toml",
+        """[safety]
+read_only = true
+
+[contexts."prod"]
+read_only = true
+
+[contexts."dev"]
+read_only = false
+
+[contexts."ignored"]
+read_only = "yes"
+""",
+    )
+
+    config = load_config(path)
+    assert config.read_only is True
+    assert config.read_only_by_context == {"prod": True, "dev": False}
+
+    saved = KunoConfig(
+        path=tmp_path / "roundtrip.toml",
+        read_only=True,
+        read_only_by_context={'prod "eu"': True, "dev": False},
+    )
+    save_config(saved)
+    assert load_config(saved.path) == saved
+
+    minimal = KunoConfig(path=tmp_path / "minimal.toml")
+    save_config(minimal)
+    text = minimal.path.read_text(encoding="utf-8")
+    assert "[safety]" not in text
+    assert "[contexts." not in text
+
+
+def test_effective_read_only_precedence() -> None:
+    config = KunoConfig(
+        path=Path("config.toml"),
+        read_only=True,
+        read_only_by_context={"dev": False, "prod": True},
+    )
+
+    assert effective_read_only(config, "dev") is False
+    assert effective_read_only(config, "prod") is True
+    assert effective_read_only(config, "other") is True
+    assert effective_read_only(config, None) is True
+    assert effective_read_only(config, "dev", cli_read_only=True) is True
+
+
+def test_merge_startup_config_preserves_all_namespaces_and_read_only() -> None:
+    config = KunoConfig(
+        path=Path("config.toml"),
+        default_context="cfg-context",
+        default_namespace="cfg-namespace",
+    )
+
+    merged = merge_startup_config(
+        config,
+        StartupConfig(all_namespaces=True, read_only=True),
+    )
+
+    assert merged == StartupConfig(
+        context="cfg-context",
+        namespace="cfg-namespace",
+        all_namespaces=True,
+        read_only=True,
+    )

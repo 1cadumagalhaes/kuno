@@ -8,6 +8,8 @@ metrics). Parsing is defensive: a malformed item is logged and skipped.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import fnmatch
 import logging
 import time
@@ -31,6 +33,7 @@ from kuno.k8s.quantities import (
     parse_memory_bytes,
 )
 from kuno.models import (
+    ConfigMapRow,
     ContainerRow,
     CrdRow,
     CustomRow,
@@ -118,6 +121,7 @@ RESOURCE_SPECS: Mapping[ExplorerView, ResourceApiSpec] = {
     ExplorerView.SERVICES: ResourceApiSpec(CORE_API, "services", "Service"),
     ExplorerView.PVC: ResourceApiSpec(CORE_API, "persistentvolumeclaims", "PersistentVolumeClaim"),
     ExplorerView.SECRETS: ResourceApiSpec(CORE_API, "secrets", "Secret"),
+    ExplorerView.CONFIGMAPS: ResourceApiSpec(CORE_API, "configmaps", "ConfigMap"),
     ExplorerView.NAMESPACES: ResourceApiSpec(
         CORE_API, "namespaces", "Namespace", namespaced=False, deletable=False
     ),
@@ -259,15 +263,20 @@ def _names(containers: Sequence[Mapping[str, object]]) -> tuple[str, ...]:
     return tuple(name for name in names if name is not None)
 
 
-def _statuses(raw: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
-    """Container statuses keyed by container name."""
+def _statuses_for(raw: Mapping[str, object], field_name: str) -> dict[str, Mapping[str, object]]:
+    """Container statuses from ``status.<field_name>`` keyed by container name."""
     found: dict[str, Mapping[str, object]] = {}
-    for entry in _seq(_get(raw, "status", "containerStatuses")):
+    for entry in _seq(_get(raw, "status", field_name)):
         status = _map(entry)
         name = _str(status.get("name"))
         if name is not None:
             found[name] = status
     return found
+
+
+def _statuses(raw: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+    """Container statuses keyed by container name."""
+    return _statuses_for(raw, "containerStatuses")
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,6 +389,8 @@ def _parse_pod(raw: Mapping[str, object], context: _ParseContext) -> PodRow | No
         return None
     spec, status = _map(raw.get("spec")), _map(raw.get("status"))
     containers = _containers(raw)
+    init_containers = [_map(item) for item in _seq(spec.get("initContainers"))]
+    ephemeral_containers = [_map(item) for item in _seq(spec.get("ephemeralContainers"))]
     statuses = [_map(entry) for entry in _seq(status.get("containerStatuses"))]
     usage = () if context.metrics is None else tuple(context.metrics.values())
     requests, limits = _declared(containers, "requests"), _declared(containers, "limits")
@@ -407,6 +418,9 @@ def _parse_pod(raw: Mapping[str, object], context: _ParseContext) -> PodRow | No
         started=_text(status.get("startTime")),
         conditions=_conditions(raw),
         owners=tuple(f"{kind.lower()}/{owner}" for kind, owner in _owners(raw)),
+        init_containers=_names(init_containers),
+        ephemeral_containers=_names(ephemeral_containers),
+        namespace=_text(_get(raw, "metadata", "namespace"), ""),
     )
 
 
@@ -416,30 +430,48 @@ def container_rows(raw: Mapping[str, object]) -> list[ContainerRow]:
 
 
 def _container_rows(raw: Mapping[str, object]) -> list[ContainerRow]:
-    """Flatten one pod's containers into rows for the CONTAINERS view."""
+    """Flatten one pod's regular, init, and ephemeral containers into rows."""
     pod_name = _str(_get(raw, "metadata", "name"))
     if pod_name is None:
         return []
-    statuses = _statuses(raw)
+    namespace = _text(_get(raw, "metadata", "namespace"), "")
+    spec = _map(raw.get("spec"))
+    groups = (
+        (_containers(raw), "containerStatuses", "container"),
+        (
+            [_map(item) for item in _seq(spec.get("initContainers"))],
+            "initContainerStatuses",
+            "init",
+        ),
+        (
+            [_map(item) for item in _seq(spec.get("ephemeralContainers"))],
+            "ephemeralContainerStatuses",
+            "ephemeral",
+        ),
+    )
     rows: list[ContainerRow] = []
-    for container in _containers(raw):
-        name = _str(container.get("name"))
-        if name is None:
-            continue
-        status = statuses.get(name, {})
-        requests = _declared([container], "requests")
-        rows.append(
-            ContainerRow(
-                name=name,
-                pod=pod_name,
-                ready=status.get("ready") is True,
-                state=_container_state(status),
-                restarts=_int(status.get("restartCount")),
-                image=_text(container.get("image")),
-                cpu_req_m=_sum(requests, "cpu", parse_cpu_millicores),
-                mem_req_b=_sum(requests, "memory", parse_memory_bytes),
+    for containers, status_field, container_kind in groups:
+        statuses = _statuses_for(raw, status_field)
+        for container in containers:
+            name = _str(container.get("name"))
+            if name is None:
+                continue
+            status = statuses.get(name, {})
+            requests = _declared([container], "requests")
+            rows.append(
+                ContainerRow(
+                    name=name,
+                    pod=pod_name,
+                    ready=status.get("ready") is True,
+                    state=_container_state(status),
+                    restarts=_int(status.get("restartCount")),
+                    image=_text(container.get("image")),
+                    cpu_req_m=_sum(requests, "cpu", parse_cpu_millicores),
+                    mem_req_b=_sum(requests, "memory", parse_memory_bytes),
+                    container_kind=container_kind,
+                    namespace=namespace,
+                )
             )
-        )
     return rows
 
 
@@ -464,6 +496,7 @@ def _parse_deployment(raw: Mapping[str, object], context: _ParseContext) -> Depl
         containers=_names(containers),
         cpu_req_m=_sum(requests, "cpu", parse_cpu_millicores),
         mem_req_b=_sum(requests, "memory", parse_memory_bytes),
+        namespace=_text(_get(raw, "metadata", "namespace"), ""),
     )
 
 
@@ -483,6 +516,7 @@ def _parse_statefulset(raw: Mapping[str, object], context: _ParseContext) -> Sta
         containers=_names(containers),
         cpu_req_m=_sum(requests, "cpu", parse_cpu_millicores),
         mem_req_b=_sum(requests, "memory", parse_memory_bytes),
+        namespace=_text(_get(raw, "metadata", "namespace"), ""),
     )
 
 
@@ -513,6 +547,7 @@ def _parse_service(raw: Mapping[str, object], context: _ParseContext) -> Service
         ports=_join_limited(ports, MAX_PORTS),
         age_seconds=context.age(raw),
         selector=_selector_text(_map(spec.get("selector"))),
+        namespace=_text(_get(raw, "metadata", "namespace"), ""),
     )
 
 
@@ -530,6 +565,7 @@ def _parse_pvc(raw: Mapping[str, object], context: _ParseContext) -> PvcRow | No
         access=_join_limited(modes, MAX_ACCESS_MODES),
         storage_class=_text(spec.get("storageClassName")),
         age_seconds=context.age(raw),
+        namespace=_text(_get(raw, "metadata", "namespace"), ""),
     )
 
 
@@ -543,6 +579,20 @@ def _parse_secret(raw: Mapping[str, object], context: _ParseContext) -> SecretRo
         data_items=len(_map(raw.get("data"))),
         immutable=raw.get("immutable") is True,
         age_seconds=context.age(raw),
+        namespace=_text(_get(raw, "metadata", "namespace"), ""),
+    )
+
+
+def _parse_configmap(raw: Mapping[str, object], context: _ParseContext) -> ConfigMapRow | None:
+    name = _str(_get(raw, "metadata", "name"))
+    if name is None:
+        return None
+    return ConfigMapRow(
+        name=name,
+        data_items=len(_map(raw.get("data"))) + len(_map(raw.get("binaryData"))),
+        immutable=raw.get("immutable") is True,
+        age_seconds=context.age(raw),
+        namespace=_text(_get(raw, "metadata", "namespace"), ""),
     )
 
 
@@ -588,6 +638,7 @@ _ROW_PARSERS: Mapping[ExplorerView, _RowParser] = {
     ExplorerView.SERVICES: _parse_service,
     ExplorerView.PVC: _parse_pvc,
     ExplorerView.SECRETS: _parse_secret,
+    ExplorerView.CONFIGMAPS: _parse_configmap,
     ExplorerView.NAMESPACES: _parse_namespace,
     ExplorerView.CRDS: _parse_crd,
 }
@@ -627,13 +678,16 @@ def _resource_version(payload: Mapping[str, object]) -> str:
 
 async def _pod_metrics(
     client: KubeTransport,
-    namespace: str,
+    namespace: str | None,
 ) -> dict[str, Mapping[str, Mapping[str, str]]]:
-    """Pod metrics by pod name, honouring the metrics-server negative cache."""
+    """Pod metrics by pod name (or ``ns/name`` when ``namespace`` is ``None``)."""
     if client.metrics_unavailable_until > time.monotonic():
         return {}
+    path = (
+        f"{METRICS_API}/pods" if namespace is None else f"{METRICS_API}/namespaces/{namespace}/pods"
+    )
     try:
-        payload = await client.get_json(f"{METRICS_API}/namespaces/{namespace}/pods")
+        payload = await client.get_json(path)
     except KubeApiError as error:
         if error.status in (403, 404):
             client.metrics_unavailable_until = time.monotonic() + METRICS_RETRY_SECONDS
@@ -657,21 +711,23 @@ async def _pod_metrics(
             }
             if container_name is not None and values:
                 containers[container_name] = values
-        collected[pod_name] = containers
+        item_ns = _str(_get(item, "metadata", "namespace"), "") or ""
+        key = f"{item_ns}/{pod_name}" if namespace is None and item_ns else pod_name
+        collected[key] = containers
     return collected
 
 
 async def list_resources(
     client: KubeTransport,
     view: ViewId,
-    namespace: str,
+    namespace: str | None,
     *,
     current_namespace: str | None = None,
     hidden_patterns: Sequence[str] = (),
     show_hidden: bool = False,
     container_pod_name: str | None = None,
 ) -> ListResult[ResourceRow]:
-    """List one explorer view for a namespace."""
+    """List one explorer view for a namespace (or all namespaces when ``None``)."""
     if view == ExplorerView.CONTEXTS:
         contexts: list[ResourceRow] = []
         contexts.extend(load_context_summaries())
@@ -679,21 +735,48 @@ async def list_resources(
     spec = resource_spec(view)
     if view == ExplorerView.CONTAINERS:
         return await _list_containers(client, namespace, pod_name=container_pod_name)
+    path = resource_path(spec, namespace)
+    list_coro = (
+        client.get_json(path, params=dict(spec.list_params))
+        if spec.list_params
+        else client.get_json(path)
+    )
     metrics: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None
     payload: dict[str, object]
     if view == ExplorerView.PODS:
-        payload, metrics = await asyncio.gather(
-            client.get_json(resource_path(spec, namespace)),
-            _pod_metrics(client, namespace),
-        )
+        payload, metrics = await asyncio.gather(list_coro, _pod_metrics(client, namespace))
     else:
-        payload = await client.get_json(resource_path(spec, namespace))
+        payload = await list_coro
+    if not isinstance(view, ExplorerView):
+        extra = get_registry().get_view(view)
+        if extra is not None and extra.list_rows is not None:
+            raw_items = [_map(entry) for entry in _seq(payload.get("items"))]
+            rows = extra.list_rows(raw_items, datetime.now(UTC))
+            extra_raw: dict[str, dict[str, object]] = {
+                (
+                    f"{row.namespace}/{row.name}"
+                    if namespace is None and spec.namespaced and row.namespace
+                    else row.name
+                ): dict(row.raw)
+                for row in rows
+            }
+            return ListResult(
+                items=list(rows),
+                resource_version=_resource_version(payload),
+                raw_by_key=extra_raw,
+            )
     items: list[ResourceRow] = []
     raw_by_key: dict[str, dict[str, object]] = {}
     for entry in _seq(payload.get("items")):
         raw = _map(entry)
         name = _str(_get(raw, "metadata", "name"))
-        usage = None if metrics is None or name is None else metrics.get(name)
+        row_ns = _str(_get(raw, "metadata", "namespace"), "") or ""
+        metrics_key = (
+            f"{row_ns}/{name}"
+            if view == ExplorerView.PODS and namespace is None and row_ns and name is not None
+            else name
+        )
+        usage = None if metrics is None or metrics_key is None else metrics.get(metrics_key)
         try:
             row = parse_row(
                 view,
@@ -712,7 +795,10 @@ async def list_resources(
         if row is not None:
             items.append(row)
             if name is not None:
-                raw_by_key[name] = dict(raw)
+                raw_key = (
+                    f"{row_ns}/{name}" if namespace is None and spec.namespaced and row_ns else name
+                )
+                raw_by_key[raw_key] = dict(raw)
     return ListResult(
         items=items,
         resource_version=_resource_version(payload),
@@ -722,7 +808,7 @@ async def list_resources(
 
 async def _list_containers(
     client: KubeTransport,
-    namespace: str,
+    namespace: str | None,
     *,
     pod_name: str | None,
 ) -> ListResult[ResourceRow]:
@@ -743,7 +829,9 @@ async def _list_containers(
         raw = _map(entry)
         items.extend(_container_rows(raw))
         if (name := _str(_get(raw, "metadata", "name"))) is not None:
-            raw_by_key[name] = dict(raw)
+            row_ns = _str(_get(raw, "metadata", "namespace"), "") or ""
+            raw_key = f"{row_ns}/{name}" if namespace is None and row_ns else name
+            raw_by_key[raw_key] = dict(raw)
     return ListResult(
         items=items,
         resource_version=_resource_version(payload),
@@ -778,9 +866,14 @@ async def read_resource_raw(
     return await client.get_json(resource_path(resource_spec(view), namespace, name))
 
 
-def dump_resource_yaml(raw: Mapping[str, object]) -> str:
+def dump_resource_yaml(raw: Mapping[str, object], *, strip_managed_fields: bool = False) -> str:
     """Serialize one Kubernetes object as YAML (full fidelity, C-accelerated dump)."""
-    return str(yaml.dump(dict(raw), Dumper=_SAFE_DUMPER, default_flow_style=False, sort_keys=False))
+    payload = dict(raw)
+    if strip_managed_fields and isinstance(metadata := payload.get("metadata"), Mapping):
+        payload["metadata"] = {
+            key: value for key, value in metadata.items() if key != "managedFields"
+        }
+    return str(yaml.dump(payload, Dumper=_SAFE_DUMPER, default_flow_style=False, sort_keys=False))
 
 
 async def get_resource_yaml(
@@ -788,9 +881,68 @@ async def get_resource_yaml(
     view: ViewId,
     namespace: str,
     name: str,
+    *,
+    strip_managed_fields: bool = False,
 ) -> str:
     """The resource's manifest as YAML (full fidelity, C-accelerated dump)."""
-    return dump_resource_yaml(await read_resource_raw(client, view, namespace, name))
+    return dump_resource_yaml(
+        await read_resource_raw(client, view, namespace, name),
+        strip_managed_fields=strip_managed_fields,
+    )
+
+
+def decode_secret_entries(raw: Mapping[str, object]) -> list[tuple[str, str, bool]]:
+    """Decode Secret ``data`` and ``stringData`` as sorted ``(key, value, is_binary_or_err)``.
+
+    When a key is present in both ``data`` and ``stringData``, ``data`` takes precedence.
+    """
+    data = _map(raw.get("data"))
+    string_data = _map(raw.get("stringData"))
+    entries: list[tuple[str, str, bool]] = []
+    for key in sorted({*data, *string_data}):
+        if key in data:
+            encoded = data[key]
+            if not isinstance(encoded, str):
+                entries.append((key, "<invalid base64>", True))
+                continue
+            try:
+                decoded_bytes = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError):
+                entries.append((key, "<invalid base64>", True))
+                continue
+            try:
+                entries.append((key, decoded_bytes.decode("utf-8", errors="strict"), False))
+            except UnicodeDecodeError:
+                entries.append((key, f"<binary: {len(decoded_bytes)} bytes>", True))
+        else:
+            value = string_data[key]
+            entries.append((key, value if isinstance(value, str) else str(value), False))
+    return entries
+
+
+def format_configmap_entries(raw: Mapping[str, object]) -> list[tuple[str, str, bool]]:
+    """Format ConfigMap ``data`` and ``binaryData`` as sorted ``(key, value, is_binary)``.
+
+    When a key is present in both ``data`` and ``binaryData``, ``data`` takes precedence.
+    """
+    data = _map(raw.get("data"))
+    binary_data = _map(raw.get("binaryData"))
+    entries: list[tuple[str, str, bool]] = []
+    for key in sorted({*data, *binary_data}):
+        if key in data:
+            value = data[key]
+            entries.append((key, value if isinstance(value, str) else str(value), False))
+        else:
+            encoded = binary_data[key]
+            if isinstance(encoded, str):
+                try:
+                    size = len(base64.b64decode(encoded, validate=True))
+                except (binascii.Error, ValueError):
+                    size = len(encoded)
+            else:
+                size = 0
+            entries.append((key, f"<binary: {size} bytes>", True))
+    return entries
 
 
 def _event_summary(raw: Mapping[str, object], now: datetime) -> EventSummary | None:
@@ -924,6 +1076,7 @@ def _log_params(
     tail_lines: int | None,
     follow: bool,
     limit_bytes: int | None = None,
+    previous: bool = False,
 ) -> dict[str, str]:
     params = {"follow": str(follow).lower(), "timestamps": str(timestamps).lower()}
     extras = {
@@ -933,6 +1086,8 @@ def _log_params(
         "limitBytes": limit_bytes,
     }
     params.update({key: str(value) for key, value in extras.items() if value is not None})
+    if previous:
+        params["previous"] = "true"
     return params
 
 
@@ -946,6 +1101,7 @@ async def read_pod_logs(
     since_seconds: int | None = None,
     timestamps: bool = False,
     limit_bytes: int | None = 5 * 1024 * 1024,
+    previous: bool = False,
 ) -> str:
     """Read the tail of a pod's log."""
     params = _log_params(
@@ -955,6 +1111,7 @@ async def read_pod_logs(
         tail_lines=tail_lines,
         follow=False,
         limit_bytes=limit_bytes,
+        previous=previous,
     )
     return await client.get_text(
         f"{CORE_API}/namespaces/{namespace}/pods/{pod_name}/log", params=params
@@ -1136,6 +1293,12 @@ def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
         case SecretRow():
             fields = [
                 ("type", row.secret_type),
+                ("data items", str(row.data_items)),
+                ("immutable", "yes" if row.immutable else "no"),
+                ("age", format_age(row.age_seconds)),
+            ]
+        case ConfigMapRow():
+            fields = [
                 ("data items", str(row.data_items)),
                 ("immutable", "yes" if row.immutable else "no"),
                 ("age", format_age(row.age_seconds)),
