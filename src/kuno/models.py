@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 
 class ExplorerView(StrEnum):
+    CONFIGMAPS = "configmaps"
     CONTAINERS = "containers"
     CONTEXTS = "contexts"
     CRDS = "crds"
@@ -38,6 +39,8 @@ ClearPodStatus: TypeAlias = Literal["Failed", "Succeeded", "Evicted"]
 class StartupConfig:
     context: str | None = None
     namespace: str | None = None
+    all_namespaces: bool = False
+    read_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +67,9 @@ class PodRow:
     started: str = "-"
     conditions: tuple[str, ...] = ()
     owners: tuple[str, ...] = ()
+    init_containers: tuple[str, ...] = ()
+    ephemeral_containers: tuple[str, ...] = ()
+    namespace: str = ""
     kind: Literal["pod"] = "pod"
 
 
@@ -77,6 +83,8 @@ class ContainerRow:
     image: str
     cpu_req_m: int | None = None
     mem_req_b: int | None = None
+    container_kind: Literal["container", "init", "ephemeral"] = "container"
+    namespace: str = ""
     kind: Literal["container"] = "container"
 
 
@@ -111,6 +119,7 @@ class DeploymentRow:
     containers: tuple[str, ...]
     cpu_req_m: int | None = None
     mem_req_b: int | None = None
+    namespace: str = ""
     kind: Literal["deployment"] = "deployment"
 
 
@@ -125,6 +134,7 @@ class StatefulSetRow:
     containers: tuple[str, ...]
     cpu_req_m: int | None = None
     mem_req_b: int | None = None
+    namespace: str = ""
     kind: Literal["statefulset"] = "statefulset"
 
 
@@ -136,6 +146,7 @@ class ServiceRow:
     ports: str
     age_seconds: int | None
     selector: str
+    namespace: str = ""
     kind: Literal["service"] = "service"
 
 
@@ -148,6 +159,7 @@ class PvcRow:
     access: str
     storage_class: str
     age_seconds: int | None
+    namespace: str = ""
     kind: Literal["pvc"] = "pvc"
 
 
@@ -158,7 +170,18 @@ class SecretRow:
     data_items: int
     immutable: bool
     age_seconds: int | None
+    namespace: str = ""
     kind: Literal["secret"] = "secret"
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigMapRow:
+    name: str
+    data_items: int
+    immutable: bool
+    age_seconds: int | None
+    namespace: str = ""
+    kind: Literal["configmap"] = "configmap"
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +220,7 @@ ResourceRow: TypeAlias = (
     | ServiceRow
     | PvcRow
     | SecretRow
+    | ConfigMapRow
 )
 
 
@@ -217,6 +241,8 @@ class PodSource:
     pod_name: str
     container_name: str | None = None
     all_containers: tuple[str, ...] = ()
+    init_containers: tuple[str, ...] = ()
+    ephemeral_containers: tuple[str, ...] = ()
     kind: Literal["pod"] = "pod"
 
 

@@ -11,6 +11,7 @@ members = [
     "kuno-cert-manager",
     "kuno-external-secrets",
     "kuno-gateway-api",
+    "kuno-helm",
     "kuno-keda",
     "kuno-prometheus",
     "kuno-traefik",
@@ -359,6 +360,7 @@ all = [
     { name = "kuno-cert-manager" },
     { name = "kuno-external-secrets" },
     { name = "kuno-gateway-api" },
+    { name = "kuno-helm" },
     { name = "kuno-keda" },
     { name = "kuno-prometheus" },
     { name = "kuno-traefik" },
@@ -385,6 +387,9 @@ external-secrets = [
 ]
 gateway-api = [
     { name = "kuno-gateway-api" },
+]
+helm = [
+    { name = "kuno-helm" },
 ]
 keda = [
     { name = "kuno-keda" },
@@ -422,6 +427,8 @@ requires-dist = [
     { name = "kuno-external-secrets", marker = "extra == 'external-secrets'", editable = "packages/kuno-external-secrets" },
     { name = "kuno-gateway-api", marker = "extra == 'all'", editable = "packages/kuno-gateway-api" },
     { name = "kuno-gateway-api", marker = "extra == 'gateway-api'", editable = "packages/kuno-gateway-api" },
+    { name = "kuno-helm", marker = "extra == 'all'", editable = "packages/kuno-helm" },
+    { name = "kuno-helm", marker = "extra == 'helm'", editable = "packages/kuno-helm" },
     { name = "kuno-keda", marker = "extra == 'all'", editable = "packages/kuno-keda" },
     { name = "kuno-keda", marker = "extra == 'keda'", editable = "packages/kuno-keda" },
     { name = "kuno-prometheus", marker = "extra == 'all'", editable = "packages/kuno-prometheus" },
@@ -433,7 +440,7 @@ requires-dist = [
     { name = "textual", specifier = ">=8.2.8" },
     { name = "typing-extensions", specifier = ">=4.12.0" },
 ]
-provides-extras = ["argocd", "argo-workflows", "argo-rollouts", "argo", "traefik", "cert-manager", "external-secrets", "gateway-api", "prometheus", "keda", "all"]
+provides-extras = ["argocd", "argo-workflows", "argo-rollouts", "argo", "traefik", "cert-manager", "external-secrets", "gateway-api", "prometheus", "keda", "helm", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -502,6 +509,17 @@ requires-dist = [{ name = "kuno", editable = "." }]
 name = "kuno-gateway-api"
 version = "0.1.0"
 source = { editable = "packages/kuno-gateway-api" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-helm"
+version = "0.1.0"
+source = { editable = "packages/kuno-helm" }
 dependencies = [
     { name = "kuno" },
 ]

@@ -187,6 +187,7 @@ def test_parse_row_pod() -> None:
         priority="0",
         created=_CREATED,
         started=_CREATED,
+        namespace="payments",
     )
 
 
@@ -235,6 +236,7 @@ def test_parse_row_container() -> None:
         image="nginx:1.27",
         cpu_req_m=100,
         mem_req_b=128 * 1024**2,
+        namespace="payments",
     )
 
 
@@ -257,6 +259,7 @@ def test_parse_row_deployment() -> None:
         containers=("app",),
         cpu_req_m=100,
         mem_req_b=128 * 1024**2,
+        namespace="payments",
     )
 
 
@@ -272,6 +275,7 @@ def test_parse_row_statefulset() -> None:
         containers=("pg",),
         cpu_req_m=250,
         mem_req_b=256 * 1024**2,
+        namespace="payments",
     )
 
 
@@ -292,6 +296,7 @@ def test_parse_row_service() -> None:
         ports="8080/TCP",
         age_seconds=300,
         selector="a=1,b=2",
+        namespace="payments",
     )
 
 
@@ -305,6 +310,7 @@ def test_parse_row_pvc() -> None:
         access="ReadWriteOnce",
         storage_class="standard",
         age_seconds=300,
+        namespace="payments",
     )
 
 
@@ -322,6 +328,7 @@ def test_parse_row_secret() -> None:
         data_items=2,
         immutable=True,
         age_seconds=300,
+        namespace="payments",
     )
 
 

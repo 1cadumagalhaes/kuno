@@ -14,6 +14,7 @@ from kuno.k8s.quantities import format_age, parse_iso_age_seconds
 from kuno.models import CustomRow, ViewId
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from datetime import datetime
 
     from kuno.k8s.resources import KubeTransport
@@ -69,6 +70,7 @@ class ResourceApiSpec:
     watchable: bool = True
     deletable: bool = True
     restartable: bool = False
+    list_params: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +94,9 @@ class ActionContext:
     navigate: NavigateFn
     open_logs: Callable[[LogSource], None]
     notify: Callable[[str, str], None]
+    open_text: Callable[[str, str, str], None] | None = None
+    context: str = ""
+    read_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +110,7 @@ class ResourceAction:
     confirm_title: str | None = None
     confirm_message: str | None = None
     refresh_after: bool = True
+    mutating: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +130,7 @@ class ExtraResourceSpec:
     actions: tuple[ResourceAction, ...] = ()
     on_select: Callable[[ActionContext], Awaitable[str | None]] | None = None
     group_name: str = ""
+    list_rows: Callable[[Sequence[Mapping[str, object]], datetime], list[CustomRow]] | None = None
 
 
 def as_map(value: object) -> Mapping[str, object]:

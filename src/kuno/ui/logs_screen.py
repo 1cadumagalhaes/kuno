@@ -50,6 +50,7 @@ class LogsScreen(KunoScreen[None]):
         ("y", "copy('rendered')", "Copy"),
         ("ctrl+c", "copy('raw')", "Raw"),
         ("f", "toggle_follow", "Follow"),
+        Binding("p", "toggle_previous", "Previous"),
         ("m", "cycle_mode", "Mode"),
         ("t", "toggle_timestamps", "Timestamps"),
         ("w", "toggle_wrap", "Wrap"),
@@ -98,6 +99,7 @@ class LogsScreen(KunoScreen[None]):
         self.container_name = source.container_name if isinstance(source, PodSource) else None
         self.mode = kuno_config.log_mode
         self.follow_enabled = True
+        self.previous_enabled = False
         self.wrap_enabled = kuno_config.wrap_logs
         self.timestamps_enabled = kuno_config.timestamps_enabled
         self.since_text = ""
@@ -124,7 +126,7 @@ class LogsScreen(KunoScreen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self._log_view.border_title = f"Logs — {self._target()}"
+        self._update_border_title()
         self._detail_panel.border_title = "Log detail"
         self._detail_panel.display = False
         self.update_breadcrumb([("logs", "breadcrumb"), (self._target(), "breadcrumb-active")])
@@ -169,7 +171,7 @@ class LogsScreen(KunoScreen[None]):
             self.selected_visible_index = max(self._store.visible_count - 1, 0)
             self._refresh_status()
             self._refresh_detail()
-            if self.follow_enabled:
+            if self.follow_enabled and not self.previous_enabled:
                 self._start_streaming()
         else:
             self._select(min(self.selected_visible_index, self._store.visible_count - 1))
@@ -185,6 +187,7 @@ class LogsScreen(KunoScreen[None]):
                 tail_lines=self.kuno_config.tail_lines,
                 since_seconds=since_seconds,
                 timestamps=self.timestamps_enabled,
+                previous=self.previous_enabled,
             )
         except KubeApiError as error:
             return [f"{prefix}error: {error}"]
@@ -260,12 +263,26 @@ class LogsScreen(KunoScreen[None]):
         self.follow_enabled = not self.follow_enabled
         self._log_view.follow_mode = self.follow_enabled
         if self.follow_enabled:
+            if self.previous_enabled:
+                self.previous_enabled = False
+                self._update_border_title()
+                self.reload()
+                return
             self._log_view.select_seq(None)
             self._log_view.scroll_end(animate=False, immediate=False, x_axis=False)
             self._start_streaming()
         else:
             self._stop_streaming()
         self._refresh_status()
+
+    def action_toggle_previous(self) -> None:
+        self.previous_enabled = not self.previous_enabled
+        if self.previous_enabled:
+            self.follow_enabled = False
+            self._log_view.follow_mode = False
+            self._stop_streaming()
+        self._update_border_title()
+        self.reload()
 
     def action_toggle_detail(self) -> None:
         self.details_visible = not self.details_visible
@@ -311,8 +328,17 @@ class LogsScreen(KunoScreen[None]):
 
     def action_container(self, step: int) -> None:
         if isinstance(self.logs_source, PodSource):
-            self.container_name = _cycle(self.logs_source.all_containers, self.container_name, step)
-            self._log_view.border_title = f"Logs — {self._target()}"
+            containers = tuple(
+                dict.fromkeys(
+                    (
+                        *self.logs_source.all_containers,
+                        *self.logs_source.init_containers,
+                        *self.logs_source.ephemeral_containers,
+                    )
+                )
+            )
+            self.container_name = _cycle(containers, self.container_name, step)
+            self._update_border_title()
             self.update_breadcrumb([("logs", "breadcrumb"), (self._target(), "breadcrumb-active")])
             self.reload()
 
@@ -386,6 +412,7 @@ class LogsScreen(KunoScreen[None]):
             else f"{store.visible_count}/{store.total_count}"
         )
         flags = "FOLLOW|" if self.follow_enabled else ""
+        flags += "PREV|" if self.previous_enabled else ""
         flags += "WRAP|" if self.wrap_enabled else ""
         flags += "TS|" if self.timestamps_enabled else ""
         self.update_status(f"{count} [{flags}{self.mode.value.upper()}]")
@@ -417,12 +444,21 @@ class LogsScreen(KunoScreen[None]):
     def _prefix(self, pod: str) -> str:
         return f"[{pod}] " if isinstance(self.logs_source, WorkloadSource) else ""
 
+    def _update_border_title(self) -> None:
+        suffix = " (previous)" if self.previous_enabled else ""
+        self._log_view.border_title = f"Logs — {self._target()}{suffix}"
+
     def _target(self) -> str:
         source = self.logs_source
         if isinstance(source, WorkloadSource):
             return f"{source.workload_kind}/{source.name}"
         if self.container_name is not None:
-            return f"{source.pod_name}/{self.container_name}"
+            suffix = ""
+            if self.container_name in source.init_containers:
+                suffix = " (init)"
+            elif self.container_name in source.ephemeral_containers:
+                suffix = " (ephemeral)"
+            return f"{source.pod_name}/{self.container_name}{suffix}"
         return source.pod_name
 
     def _persist(self) -> None:

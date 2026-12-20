@@ -34,6 +34,10 @@ def test_build_parser_declares_the_program_and_every_flag() -> None:
         "-n",
         "--ns",
         "--namespace",
+        "-A",
+        "--all-namespaces",
+        "--readonly",
+        "--read-only",
         "-d",
         "--debug",
     }
@@ -52,6 +56,14 @@ def test_build_parser_declares_the_program_and_every_flag() -> None:
         (
             ["-c", "prod", "--namespace", "payments"],
             StartupConfig(context="prod", namespace="payments"),
+        ),
+        (["-A"], StartupConfig(all_namespaces=True)),
+        (["--all-namespaces"], StartupConfig(all_namespaces=True)),
+        (["--readonly"], StartupConfig(read_only=True)),
+        (["--read-only"], StartupConfig(read_only=True)),
+        (
+            ["-A", "--read-only"],
+            StartupConfig(all_namespaces=True, read_only=True),
         ),
     ],
 )

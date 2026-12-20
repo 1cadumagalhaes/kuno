@@ -44,15 +44,18 @@ class KunoAppProtocol(Protocol):
 
     def dismiss_splash(self) -> None: ...
 
+    def is_read_only(self, context: str | None = None) -> bool: ...
+
 
 def format_status_text(app: KunoAppProtocol) -> str:
     """Build the clock/context/namespace status line."""
     resolved = app.resolved_startup_config
     startup_config = app.startup_config if resolved is None else resolved
     context = startup_config.context or "auto"
-    namespace = startup_config.namespace or "auto"
+    namespace = "all" if startup_config.all_namespaces else (startup_config.namespace or "auto")
     now = datetime.now().astimezone().strftime("%H:%M")
-    return f"\u2b22 kuno \u2502 ctx: {context} \u2502 ns: {namespace} \u2502 {now}"
+    badge = "\u2b22 kuno [RO]" if app.is_read_only() else "\u2b22 kuno"
+    return f"{badge} \u2502 ctx: {context} \u2502 ns: {namespace} \u2502 {now}"
 
 
 class KunoScreen(Screen[ResultT], Generic[ResultT]):

@@ -53,9 +53,13 @@ def _suggest(raw: str) -> list[str]:
         (":namespaces", SwitchViewCmd(ExplorerView.NAMESPACES)),
         (":pvc", SwitchViewCmd(ExplorerView.PVC)),
         (":secrets", SwitchViewCmd(ExplorerView.SECRETS)),
+        (":configmaps", SwitchViewCmd(ExplorerView.CONFIGMAPS)),
         (":ctx prod", SwitchContextCmd(context="prod")),
         (":ns airflow", SwitchNamespaceCmd(namespace="airflow")),
         (":ns", SwitchNamespaceCmd(namespace=None)),
+        (":ns all", SwitchNamespaceCmd(namespace=None, all_namespaces=True)),
+        (":ns -A", SwitchNamespaceCmd(namespace=None, all_namespaces=True)),
+        (":ns *", SwitchNamespaceCmd(namespace=None, all_namespaces=True)),
         (":clear-failed", ClearPodsCmd("Failed")),
         (":clear-succeeded", ClearPodsCmd("Succeeded")),
         (":clear-evicted", ClearPodsCmd("Evicted")),
@@ -83,6 +87,8 @@ def test_parse_command_builds_every_command_variant(raw: str, expected: Command)
         (":delete", SimpleCmd("delete")),
         (":namespace airflow", SwitchNamespaceCmd(namespace="airflow")),
         (":namespace", SwitchNamespaceCmd(namespace=None)),
+        (":cm", SwitchViewCmd(ExplorerView.CONFIGMAPS)),
+        (":configmaps", SwitchViewCmd(ExplorerView.CONFIGMAPS)),
     ],
 )
 def test_parse_command_resolves_aliases(raw: str, expected: Command) -> None:
@@ -138,7 +144,7 @@ def test_command_names_are_unique_and_sorted() -> None:
     alias_count = sum(len(spec.aliases) for spec in COMMAND_SPECS)
 
     assert len(COMMAND_NAMES) == len(COMMAND_SPECS) + alias_count
-    assert len(COMMAND_NAMES) == 37
+    assert len(COMMAND_NAMES) == 39
     assert list(COMMAND_NAMES) == sorted(COMMAND_NAMES)
     assert len(set(COMMAND_NAMES)) == len(COMMAND_NAMES)
 
@@ -178,7 +184,7 @@ def test_suggest_commands_keeps_a_typed_colon() -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("co", ["config", "containers", "contexts"]),
+        ("co", ["config", "configmaps", "containers", "contexts"]),
         ("cr", ["crd", "crds"]),
         ("de", ["del", "delete", "deploy", "deployments", "describe"]),
         ("in", ["info"]),
@@ -210,10 +216,11 @@ def test_suggest_commands_completes_context_values(raw: str, expected: list[str]
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("ns ", ["ns", "ns airflow", "ns billing"]),
+        ("ns ", ["ns", "ns all", "ns airflow", "ns billing"]),
         ("ns bi", ["ns billing"]),
         (":ns\tair", [":ns airflow"]),
-        (":namespace a", [":namespace airflow"]),
+        (":ns a", [":ns all", ":ns airflow"]),
+        (":namespace a", [":namespace all", ":namespace airflow"]),
         ("ns zzz", []),
     ],
 )

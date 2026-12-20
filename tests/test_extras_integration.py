@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
+import json
 import logging
 import os
 from importlib.metadata import entry_points
@@ -34,6 +37,7 @@ EXPECTED_ENTRY_POINTS: frozenset[str] = frozenset(
         "gateway-api",
         "prometheus",
         "keda",
+        "helm",
     }
 )
 
@@ -70,6 +74,8 @@ EXPECTED_VIEW_IDS: frozenset[str] = frozenset(
         "keda:scaledobjects",
         "keda:scaledjobs",
         "keda:triggerauthentications",
+        "helm:releases",
+        "helm:revisions",
     }
 )
 
@@ -128,6 +134,12 @@ _PRIMARY_VIEWS: tuple[tuple[str, str, str, str], ...] = (
         "/apis/keda.sh/v1alpha1/namespaces/payments/scaledobjects",
         "worker-scaler",
     ),
+    (
+        ":helm",
+        "helm:releases",
+        "/api/v1/namespaces/payments/secrets",
+        "payments-chart",
+    ),
 )
 
 _CRDS_PATH = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions"
@@ -175,6 +187,32 @@ def _application_crd() -> dict[str, object]:
     }
 
 
+def _helm_release_secret(
+    name: str, version: int, *, namespace: str = "payments"
+) -> dict[str, object]:
+    payload = {
+        "name": name,
+        "version": version,
+        "namespace": namespace,
+        "info": {"status": "deployed", "last_deployed": "2026-12-20T11:00:00Z"},
+        "chart": {"metadata": {"name": "app", "version": "1.2.0", "appVersion": "2.0.0"}},
+        "config": {"replicas": 2},
+        "manifest": "kind: ConfigMap\nmetadata:\n  name: demo\n",
+    }
+    compressed = gzip.compress(json.dumps(payload).encode("utf-8"))
+    encoded = base64.b64encode(base64.b64encode(compressed)).decode("ascii")
+    return {
+        "metadata": {
+            "name": f"sh.helm.release.v1.{name}.v{version}",
+            "namespace": namespace,
+            "creationTimestamp": "2026-12-20T11:00:00Z",
+            "labels": {"owner": "helm", "name": name, "version": str(version)},
+        },
+        "type": "helm.sh/release.v1",
+        "data": {"release": encoded},
+    }
+
+
 def _fake_resource_routes() -> dict[
     str, dict[str, object] | Exception | Callable[[Mapping[str, str] | None], dict[str, object]]
 ]:
@@ -186,7 +224,10 @@ def _fake_resource_routes() -> dict[
         "/api/v1/namespaces": {"items": []},
         _CRDS_PATH: {"items": [_application_crd()]},
     }
-    for _cmd, _view_id, path, name in _PRIMARY_VIEWS:
+    for _cmd, view_id, path, name in _PRIMARY_VIEWS:
+        if view_id == "helm:releases":
+            routes[path] = {"items": [_helm_release_secret(name, 1)]}
+            continue
         routes[path] = {
             "items": [
                 {
@@ -213,7 +254,7 @@ def test_entry_point_discovery_loads_all_official_extras_without_collisions(
 
     assert not caplog.records
     extras = get_registry().all_extras()
-    assert len(extras) == 31
+    assert len(extras) == 33
     assert {spec.view_id for spec in extras} == EXPECTED_VIEW_IDS
     assert {spec.group_name for spec in extras} == EXPECTED_ENTRY_POINTS
 

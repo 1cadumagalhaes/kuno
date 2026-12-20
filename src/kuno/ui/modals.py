@@ -10,7 +10,7 @@ from textual.widgets import Button, Footer, Input, Select, Static, Switch
 from typing_extensions import override
 
 from kuno.commands import active_command_descriptions
-from kuno.config import DEFAULT_THEME, effective_hidden_namespaces
+from kuno.config import DEFAULT_THEME, effective_hidden_namespaces, effective_read_only
 from kuno.ext import get_registry
 from kuno.models import ExplorerView, LogMode, ViewId
 from kuno.ui.chrome import KunoScreen
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from kuno.config import KunoConfig
 
 _VIEW_KEYS: dict[ExplorerView, str] = {
+    ExplorerView.CONFIGMAPS: "Enter  Details  ·  x  Data\nd  Describe  ·  y  YAML",
     ExplorerView.CONTAINERS: "Enter  Open logs\nl  Logs  ·  d  Describe",
     ExplorerView.CONTEXTS: "Enter  Switch context",
     ExplorerView.CRDS: "Enter  Open resources\nd  Describe  ·  y  YAML",
@@ -32,12 +33,12 @@ _VIEW_KEYS: dict[ExplorerView, str] = {
     ExplorerView.STATEFULSETS: "Enter  Details\nl  Logs  ·  d  Describe  ·  y  YAML",
     ExplorerView.SERVICES: "Enter  Details\nd  Describe  ·  y  YAML",
     ExplorerView.PVC: "Enter  Details\nd  Describe  ·  y  YAML",
-    ExplorerView.SECRETS: "Enter  Details\nd  Describe  ·  y  YAML",
+    ExplorerView.SECRETS: "Enter  Details  ·  x  Decode\nd  Describe  ·  y  YAML",
 }
 _GLOBAL_KEYS = (
     "j / k  Move  ·  g / G  Top / bottom  ·  Enter  Open\n"
     "Backspace  Back  ·  r  Refresh  ·  i  Info  ·  ?  This guide\n"
-    ":  Command palette  ·  /  Search  ·  Escape  Close"
+    ":  Command palette  ·  /  Filter  ·  0  All NS  ·  Escape  Close"
 )
 
 
@@ -150,10 +151,13 @@ class ConfigScreen(KunoScreen[None]):
     def on_mount(self) -> None:
         self._original_theme = self.app.theme
         startup = self.kuno_app.resolved_startup_config
-        hidden = effective_hidden_namespaces(
-            self._config, None if startup is None else startup.context
-        )
+        context = None if startup is None else startup.context
+        hidden = effective_hidden_namespaces(self._config, context)
         summary = f"Hidden namespaces: {', '.join(hidden)}" if hidden else "No hidden namespaces"
+        if effective_read_only(
+            self._config, context, cli_read_only=self.kuno_app.startup_config.read_only
+        ):
+            summary = f"{summary} (read-only)"
         self._hidden.update(summary)
         self._tail.value = str(self._config.tail_lines)
         self.update_status()

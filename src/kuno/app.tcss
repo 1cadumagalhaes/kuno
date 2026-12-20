@@ -36,6 +36,11 @@ Screen { background: $background; }
 #pod-table > .datatable--odd-row { background: $surface 15%; }
 #pod-table > .datatable--cursor { background: $primary; color: auto; }
 
+#filter-area { display: none; dock: bottom; height: auto; padding: 0 1 1 1; }
+#filter-bar { height: 3; }
+#filter-prefix { border: round $primary; content-align: center middle; height: 3; min-width: 3; width: 3; }
+#filter-input { border: round $primary; height: 3; margin-left: 1; width: 1fr; }
+
 #command-area { display: none; dock: bottom; height: auto; padding: 0 1 1 1; }
 #command-bar { height: 3; }
 #command-prefix { border: round $primary; content-align: center middle; height: 3; min-width: 3; width: 3; }

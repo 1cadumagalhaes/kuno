@@ -47,13 +47,15 @@ uv run python -m kuno
 ## Usage
 
 ```
-kuno [-c CONTEXT] [-n NAMESPACE] [-d]
+kuno [-c CONTEXT] [-n NAMESPACE] [-A] [--readonly] [-d]
 ```
 
 | flag | description |
 |---|---|
 | `-c`, `--ctx`, `--context` | Kubernetes context to use (overrides config default) |
 | `-n`, `--ns`, `--namespace` | Namespace to use (overrides config default) |
+| `-A`, `--all-namespaces` | List namespaced resources across all namespaces |
+| `--readonly`, `--read-only` | Start in read-only mode (shows `[RO]` and disables mutations) |
 | `-d`, `--debug` | Write debug output to `/tmp/kuno_debug.log` |
 | `-v`, `--version` | Print the kuno version |
 
@@ -72,7 +74,10 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `Enter` | Drill into selected resource |
 | `d` | **Describe** selected resource |
 | `i` | Toggle **Info** side panel |
-| `y` | View **YAML** manifest |
+| `y` | View **YAML** manifest (clean by default; `m` toggles `managedFields`) |
+| `x` | **Decode** selected Secret or view ConfigMap data |
+| `/` | Live table **filter** (`text`, `!exclude`, `-l key=val`) |
+| `0` | Toggle **all namespaces** view |
 | `r` | **Refresh** current view |
 | `L` or `l` | Open **Logs** for selected resource |
 | `ctrl+l` | Open **workload logs** from the selected pod |
@@ -100,9 +105,10 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `:svc` / `:services` | switch to services view |
 | `:pvc` | switch to PVC view |
 | `:secrets` | switch to secrets view |
+| `:configmaps` / `:cm` | switch to configmaps view |
 | `:crds` / `:crd` | list cluster CRDs (opens installed extra view or generic printer-column view) |
 | `:contexts` | switch to contexts view |
-| `:namespaces` / `:ns [name]` / `:namespace [name]` | switch or set namespace |
+| `:namespaces` / `:ns [name\|all]` / `:namespace [name\|all]` | switch namespace, or list across all namespaces |
 | `:ctx <name>` | switch context |
 | `:logs` | open logs for selected resource |
 | `:yaml` | view raw manifest |
@@ -135,6 +141,7 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `t` | Toggle timestamps |
 | `w` | Toggle line wrapping |
 | `m` | Cycle display mode (raw / structured) |
+| `p` | Toggle **previous** container logs |
 | `r` | Reload logs |
 | `ctrl+u` | Clear filter |
 | `[` / `]` | Previous / next pod (workload views) |
@@ -143,7 +150,7 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 
 ### Manifest / Describe Screens
 
-`/` toggles search and `n` / `N` cycle matches. `[` and `]` jump between YAML keys at any nesting level. `j` / `k` / `h` / `l` scroll and `g` / `G` jump to top or bottom. In the YAML view, `y` copies the manifest and `r` reloads it.
+`/` toggles search and `n` / `N` cycle matches. `[` and `]` jump between YAML keys at any nesting level. `j` / `k` / `h` / `l` scroll and `g` / `G` jump to top or bottom. In the YAML view, `y` copies the manifest, `m` toggles `managedFields`, and `r` reloads it.
 
 ## CRD Extras
 
@@ -153,7 +160,7 @@ Core kuno ships with `:crds` for browsing any CRD using its printer columns. Ins
 uv tool install "kuno[argocd]"
 uv tool install "kuno[argo-workflows]"
 uv tool install "kuno[argo]"   # bundle: argocd, argo-workflows, argo-rollouts
-uv tool install "kuno[all]"    # all 9 official extras
+uv tool install "kuno[all]"    # all 10 official extras
 ```
 
 | extra | CRDs | commands / aliases |
@@ -167,8 +174,9 @@ uv tool install "kuno[all]"    # all 9 official extras
 | `gateway-api` | `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` | `:gateways` (`:gtw`, `:gw`), `:httproutes` (`:httproute`), `:grpcroutes` (`:grpcroute`), `:referencegrants` (`:refgrant`) |
 | `prometheus` | `ServiceMonitor`, `PodMonitor`, `PrometheusRule`, `Alertmanager` | `:servicemonitors` (`:sm`, `:smon`), `:podmonitors` (`:pm`, `:pmon`), `:prometheusrules` (`:promrule`, `:prules`), `:alertmanagers` (`:am`) |
 | `keda` | `ScaledObject`, `ScaledJob`, `TriggerAuthentication` | `:scaledobjects` (`:so`, `:keda`), `:scaledjobs` (`:sj`), `:triggerauthentications` (`:ta`) |
+| `helm` | Helm v3 `Secret` releases | `:helm` (`:releases`, `:hr`), `:helm-revisions` (`:hrev`) |
 | `argo` | bundle | installs `argocd`, `argo-workflows`, `argo-rollouts` |
-| `all` | bundle | installs all 9 official extras |
+| `all` | bundle | installs all 10 official extras |
 
 Third-party extras implement `register(registry)` using the public `kuno.ext` SDK and expose it under `[project.entry-points."kuno.extras"]`. When installed in the same environment, kuno discovers them automatically on startup.
 
@@ -195,11 +203,19 @@ hidden = ["kube-system", "kube-public"]
 
 [namespaces.context_overrides."my-context"]
 hidden = ["default"]
+
+[safety]
+read_only = false
+
+[contexts."my-context"]
+read_only = true
 ```
 
 `theme` accepts `system`, which derives the palette from the terminal itself, or any [Textual built-in theme](https://textual.textualize.io/guide/design/#themes) name. Inside the app, `:theme` with no name resets to `system`.
 
 `[namespaces] hidden` takes glob patterns for namespaces to leave out of the Namespaces view and the namespace picker; `h` in the Namespaces view shows them again for the session. `[namespaces.context_overrides."<context>"]` sets the list for one context, overriding the global one.
+
+`[safety] read_only = true` starts every context in read-only mode, while `[contexts."<context>"] read_only = true|false` overrides it per context. Passing `--readonly` on the CLI always forces read-only mode.
 
 kuno remembers the last namespace you used per context (stored in `~/.cache/kuno/state.json`), so switching back to a context restores the namespace you had selected.
 
