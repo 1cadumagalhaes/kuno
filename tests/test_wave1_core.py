@@ -88,6 +88,11 @@ class _FakeClient:
     ) -> dict[str, object]:
         raise NotImplementedError
 
+    async def post_json(
+        self, path: str, body: Mapping[str, object], *, content_type: str = ""
+    ) -> dict[str, object]:
+        raise NotImplementedError
+
     def stream_lines(
         self, path: str, *, params: Mapping[str, str] | None = None, read_timeout: float = 0.0
     ) -> AsyncIterator[str]:

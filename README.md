@@ -71,7 +71,7 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 |---|---|
 | `j` / `k` or arrows | Navigate list |
 | `g` / `G` | Jump top / bottom |
-| `Enter` | Drill into selected resource |
+| `Enter` | Drill into selected resource (workloads, services, nodes, cronjobs and ingresses drill into related resources) |
 | `d` | **Describe** selected resource |
 | `i` | Toggle **Info** side panel |
 | `y` | View **YAML** manifest (clean by default; `m` toggles `managedFields`) |
@@ -86,7 +86,9 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `P` | Jump to **Pods** view |
 | `h` | Show / hide **hidden namespaces** |
 | `ctrl+d` | **Delete** selected resource (with confirmation) |
-| `ctrl+r` | **Restart** selected deployment/statefulset (with confirmation) |
+| `ctrl+r` | **Restart** selected deployment/statefulset/daemonset (with confirmation) |
+| `t` | **Trigger** selected CronJob as a manual Job (with confirmation) |
+| `s` | **Suspend / resume** selected CronJob (with confirmation) |
 | `ctrl+x` | **Clear failed** pods in current namespace (with confirmation) |
 | `ctrl+e` | View **Events** |
 | `ctrl+o` | **Sort** cycle |
@@ -106,6 +108,23 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `:pvc` | switch to PVC view |
 | `:secrets` | switch to secrets view |
 | `:configmaps` / `:cm` | switch to configmaps view |
+| `:jobs` / `:job` | switch to jobs view |
+| `:cronjobs` / `:cj` / `:cronjob` | switch to cronjobs view |
+| `:daemonsets` / `:ds` / `:daemonset` | switch to daemonsets view |
+| `:replicasets` / `:rs` / `:replicaset` | switch to replicasets view |
+| `:nodes` / `:no` / `:node` | switch to nodes view |
+| `:ingresses` / `:ing` / `:ingress` | switch to ingresses view |
+| `:hpa` / `:horizontalpodautoscalers` | switch to horizontal pod autoscalers view |
+| `:pv` / `:persistentvolumes` | switch to persistent volumes view |
+| `:storageclasses` / `:sc` / `:storageclass` | switch to storage classes view |
+| `:endpoints` / `:ep` / `:endpointslices` | switch to endpoint slices view |
+| `:pdb` / `:poddisruptionbudgets` | switch to pod disruption budgets view |
+| `:netpol` / `:networkpolicies` | switch to network policies view |
+| `:serviceaccounts` / `:sa` | switch to service accounts view |
+| `:roles` / `:role` | switch to roles view |
+| `:clusterroles` / `:clusterrole` | switch to cluster roles view |
+| `:rolebindings` / `:rb` / `:rolebinding` | switch to role bindings view |
+| `:clusterrolebindings` / `:crb` / `:clusterrolebinding` | switch to cluster role bindings view |
 | `:crds` / `:crd` | list cluster CRDs (opens installed extra view or generic printer-column view) |
 | `:contexts` | switch to contexts view |
 | `:namespaces` / `:ns [name\|all]` / `:namespace [name\|all]` | switch namespace, or list across all namespaces |
@@ -116,6 +135,8 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `:events` | view events |
 | `:del` / `:delete` | delete selected resource (with confirmation) |
 | `:restart` | rollout restart selected resource (with confirmation) |
+| `:trigger` | trigger a job from the selected cronjob (with confirmation) |
+| `:suspend` | suspend or resume the selected cronjob (with confirmation) |
 | `:clear-failed` / `:clear-succeeded` / `:clear-evicted` | delete all pods in a terminal state for the current namespace (with confirmation) |
 | `:info` / `:hide-info` | toggle the info side panel |
 | `:config` | open the config screen |

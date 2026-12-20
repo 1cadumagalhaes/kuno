@@ -36,6 +36,7 @@ SOCK_CONNECT_TIMEOUT = 10.0
 TOKEN_REFRESH_MARGIN = timedelta(seconds=60)
 TOKEN_FILE_TTL = timedelta(hours=1)
 PATCH_CONTENT_TYPE = "application/merge-patch+json"
+JSON_CONTENT_TYPE = "application/json"
 MAX_ERROR_BODY = 300
 
 WatchEventType: TypeAlias = Literal["ADDED", "MODIFIED", "DELETED", "BOOKMARK", "ERROR"]
@@ -228,6 +229,17 @@ class KubeClient:
         """PATCH a resource and return the updated JSON object."""
         data = orjson.dumps(dict(body))
         return _json_mapping(await self._call("PATCH", path, data=data, content_type=content_type))
+
+    async def post_json(
+        self,
+        path: str,
+        body: Mapping[str, object],
+        *,
+        content_type: str = JSON_CONTENT_TYPE,
+    ) -> dict[str, object]:
+        """POST a JSON object to the API server and return the created JSON object."""
+        data = orjson.dumps(dict(body))
+        return _json_mapping(await self._call("POST", path, data=data, content_type=content_type))
 
     async def stream_lines(
         self, path: str, *, params: _Params = None, read_timeout: float = 60.0

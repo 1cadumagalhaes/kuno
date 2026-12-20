@@ -67,6 +67,25 @@ def _suggest(raw: str) -> list[str]:
         (":theme", SetThemeCmd(theme=None)),
         (":info", SetInfoCmd(visible=True)),
         (":hide-info", SetInfoCmd(visible=False)),
+        (":clusterrolebindings", SwitchViewCmd(ExplorerView.CLUSTERROLEBINDINGS)),
+        (":clusterroles", SwitchViewCmd(ExplorerView.CLUSTERROLES)),
+        (":cronjobs", SwitchViewCmd(ExplorerView.CRONJOBS)),
+        (":daemonsets", SwitchViewCmd(ExplorerView.DAEMONSETS)),
+        (":endpoints", SwitchViewCmd(ExplorerView.ENDPOINTS)),
+        (":hpa", SwitchViewCmd(ExplorerView.HPA)),
+        (":ingresses", SwitchViewCmd(ExplorerView.INGRESSES)),
+        (":jobs", SwitchViewCmd(ExplorerView.JOBS)),
+        (":netpol", SwitchViewCmd(ExplorerView.NETPOL)),
+        (":nodes", SwitchViewCmd(ExplorerView.NODES)),
+        (":pdb", SwitchViewCmd(ExplorerView.PDB)),
+        (":pv", SwitchViewCmd(ExplorerView.PV)),
+        (":replicasets", SwitchViewCmd(ExplorerView.REPLICASETS)),
+        (":rolebindings", SwitchViewCmd(ExplorerView.ROLEBINDINGS)),
+        (":roles", SwitchViewCmd(ExplorerView.ROLES)),
+        (":serviceaccounts", SwitchViewCmd(ExplorerView.SERVICEACCOUNTS)),
+        (":storageclasses", SwitchViewCmd(ExplorerView.STORAGECLASSES)),
+        (":suspend", SimpleCmd("suspend")),
+        (":trigger", SimpleCmd("trigger")),
     ],
 )
 def test_parse_command_builds_every_command_variant(raw: str, expected: Command) -> None:
@@ -89,6 +108,32 @@ def test_parse_command_builds_every_command_variant(raw: str, expected: Command)
         (":namespace", SwitchNamespaceCmd(namespace=None)),
         (":cm", SwitchViewCmd(ExplorerView.CONFIGMAPS)),
         (":configmaps", SwitchViewCmd(ExplorerView.CONFIGMAPS)),
+        (":crb", SwitchViewCmd(ExplorerView.CLUSTERROLEBINDINGS)),
+        (":clusterrolebinding", SwitchViewCmd(ExplorerView.CLUSTERROLEBINDINGS)),
+        (":clusterrole", SwitchViewCmd(ExplorerView.CLUSTERROLES)),
+        (":cj", SwitchViewCmd(ExplorerView.CRONJOBS)),
+        (":cronjob", SwitchViewCmd(ExplorerView.CRONJOBS)),
+        (":ds", SwitchViewCmd(ExplorerView.DAEMONSETS)),
+        (":daemonset", SwitchViewCmd(ExplorerView.DAEMONSETS)),
+        (":ep", SwitchViewCmd(ExplorerView.ENDPOINTS)),
+        (":endpointslices", SwitchViewCmd(ExplorerView.ENDPOINTS)),
+        (":horizontalpodautoscalers", SwitchViewCmd(ExplorerView.HPA)),
+        (":ing", SwitchViewCmd(ExplorerView.INGRESSES)),
+        (":ingress", SwitchViewCmd(ExplorerView.INGRESSES)),
+        (":job", SwitchViewCmd(ExplorerView.JOBS)),
+        (":networkpolicies", SwitchViewCmd(ExplorerView.NETPOL)),
+        (":no", SwitchViewCmd(ExplorerView.NODES)),
+        (":node", SwitchViewCmd(ExplorerView.NODES)),
+        (":poddisruptionbudgets", SwitchViewCmd(ExplorerView.PDB)),
+        (":persistentvolumes", SwitchViewCmd(ExplorerView.PV)),
+        (":rs", SwitchViewCmd(ExplorerView.REPLICASETS)),
+        (":replicaset", SwitchViewCmd(ExplorerView.REPLICASETS)),
+        (":rb", SwitchViewCmd(ExplorerView.ROLEBINDINGS)),
+        (":rolebinding", SwitchViewCmd(ExplorerView.ROLEBINDINGS)),
+        (":role", SwitchViewCmd(ExplorerView.ROLES)),
+        (":sa", SwitchViewCmd(ExplorerView.SERVICEACCOUNTS)),
+        (":sc", SwitchViewCmd(ExplorerView.STORAGECLASSES)),
+        (":storageclass", SwitchViewCmd(ExplorerView.STORAGECLASSES)),
     ],
 )
 def test_parse_command_resolves_aliases(raw: str, expected: Command) -> None:
@@ -144,7 +189,7 @@ def test_command_names_are_unique_and_sorted() -> None:
     alias_count = sum(len(spec.aliases) for spec in COMMAND_SPECS)
 
     assert len(COMMAND_NAMES) == len(COMMAND_SPECS) + alias_count
-    assert len(COMMAND_NAMES) == 39
+    assert len(COMMAND_NAMES) == 84
     assert list(COMMAND_NAMES) == sorted(COMMAND_NAMES)
     assert len(set(COMMAND_NAMES)) == len(COMMAND_NAMES)
 
@@ -177,20 +222,32 @@ def test_suggest_commands_lists_every_command_without_a_prefix() -> None:
 
 def test_suggest_commands_keeps_a_typed_colon() -> None:
     assert _suggest(":") == [f":{name}" for name in COMMAND_NAMES]
-    assert _suggest("  :po") == [":pods"]
-    assert _suggest("\t:pv") == [":pvc"]
+    assert _suggest("  :po") == [":poddisruptionbudgets", ":pods"]
+    assert _suggest("\t:pv") == [":pv", ":pvc"]
 
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
         ("co", ["config", "configmaps", "containers", "contexts"]),
-        ("cr", ["crd", "crds"]),
+        ("cr", ["crb", "crd", "crds", "cronjob", "cronjobs"]),
         ("de", ["del", "delete", "deploy", "deployments", "describe"]),
-        ("in", ["info"]),
+        ("in", ["info", "ing", "ingress", "ingresses"]),
         ("sv", ["svc"]),
-        ("st", ["statefulsets", "sts"]),
-        ("n", ["namespace", "namespaces", "ns"]),
+        ("st", ["statefulsets", "storageclass", "storageclasses", "sts"]),
+        (
+            "n",
+            [
+                "namespace",
+                "namespaces",
+                "netpol",
+                "networkpolicies",
+                "no",
+                "node",
+                "nodes",
+                "ns",
+            ],
+        ),
         ("zz", []),
         ("PODS", ["pods"]),
     ],

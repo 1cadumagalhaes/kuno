@@ -16,6 +16,7 @@ import pytest
 from kuno.k8s import client as client_module
 from kuno.k8s.client import (
     CONNECT_LIMIT,
+    JSON_CONTENT_TYPE,
     PATCH_CONTENT_TYPE,
     KubeApiError,
     KubeClient,
@@ -209,6 +210,41 @@ async def test_patch_json_accepts_a_custom_content_type(monkeypatch: pytest.Monk
     content_type = "application/strategic-merge-patch+json"
     await client.patch_json("/api/v1/pods/api-0", {"a": 1}, content_type=content_type)
     assert session.requests[0].kwargs["headers"] == {"Content-Type": content_type}
+
+
+async def test_post_json_encodes_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _Session(_Response(body=orjson.dumps({"kind": "Job"})))
+    client = _client(monkeypatch, _spec(), session)
+    body: dict[str, object] = {"metadata": {"generateName": "job-"}}
+
+    payload = await client.post_json("/apis/batch/v1/namespaces/payments/jobs", body)
+
+    assert payload == {"kind": "Job"}
+    request = session.requests[0]
+    assert request.method == "POST"
+    assert request.url == "https://prod.example:6443/apis/batch/v1/namespaces/payments/jobs"
+    assert request.kwargs["data"] == orjson.dumps(body)
+    assert request.kwargs["headers"] == {"Content-Type": JSON_CONTENT_TYPE}
+
+
+async def test_post_json_accepts_a_custom_content_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _Session(_Response(body=b"{}"))
+    client = _client(monkeypatch, _spec(), session)
+    content_type = "application/vnd.kubernetes.protobuf"
+    await client.post_json("/api/v1/namespaces/payments/pods", {"a": 1}, content_type=content_type)
+    assert session.requests[0].kwargs["headers"] == {"Content-Type": content_type}
+
+
+async def test_post_json_propagates_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = orjson.dumps({"message": "jobs is forbidden", "reason": "Forbidden"})
+    session = _Session(_Response(status=403, body=body))
+    client = _client(monkeypatch, _spec(), session)
+
+    with pytest.raises(KubeApiError, match="jobs is forbidden") as caught:
+        await client.post_json("/apis/batch/v1/jobs", {"a": 1})
+
+    assert caught.value.status == 403
+    assert caught.value.reason == "Forbidden"
 
 
 async def test_transport_errors_become_status_zero(monkeypatch: pytest.MonkeyPatch) -> None:

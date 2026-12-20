@@ -803,7 +803,9 @@ async def test_get_pod_workload_follows_a_replicaset_to_its_deployment() -> None
     [
         ("Deployment", "api", (ExplorerView.DEPLOYMENTS, "api")),
         ("StatefulSet", "db", (ExplorerView.STATEFULSETS, "db")),
-        ("Job", "migration", None),
+        ("Job", "migration", (ExplorerView.JOBS, "migration")),
+        ("DaemonSet", "fluentd", (ExplorerView.DAEMONSETS, "fluentd")),
+        ("Node", "node-1", None),
     ],
 )
 async def test_get_pod_workload_reads_direct_owners(
