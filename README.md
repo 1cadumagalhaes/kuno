@@ -145,6 +145,7 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `:keys` | toggle the key hints footer |
 | `:back` / `:refresh` | go back / refresh the current view |
 | `:help` | show this command list |
+| `:quit` / `:q` | quit kuno |
 
 ### Logs Screen
 

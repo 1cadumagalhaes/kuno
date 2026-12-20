@@ -2022,10 +2022,8 @@ class ExplorerScreen(KunoScreen[None]):
         match action:
             case "logs" | "yaml" | "describe" | "events":
                 self._run_viewer(action)
-            case "delete":
-                self.action_delete_selected()
-            case "restart":
-                self.action_restart_selected()
+            case "delete" | "restart":
+                self._run_row_action(action)
             case "trigger" | "suspend":
                 self._run_cronjob_action(action)
             case "config":
@@ -2048,6 +2046,14 @@ class ExplorerScreen(KunoScreen[None]):
                 self.notify(f"kuno {_version()}")
             case "help":
                 self.app.push_screen(ShortcutScreen(self.current_view, "explorer"))
+            case "quit":
+                self.run_worker(self.app.action_quit(), group="quit", exclusive=True)
+
+    def _run_row_action(self, action: Literal["delete", "restart"]) -> None:
+        if action == "delete":
+            self.action_delete_selected()
+        else:
+            self.action_restart_selected()
 
     def _run_cronjob_action(self, action: Literal["trigger", "suspend"]) -> None:
         if action == "trigger":

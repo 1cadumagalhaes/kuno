@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias, cast
 
+import pytest
 from rich.text import Text
 from tests.fakes import (
     FakeKubeClient,
@@ -40,14 +43,13 @@ from kuno.system_theme import contrast_ratio
 from kuno.ui.explorer import ExplorerScreen, ExplorerTable
 from kuno.ui.log_view import LogView
 from kuno.ui.logs_screen import LogsScreen
-from kuno.ui.modals import ConfigScreen, ConfirmActionScreen, SplashScreen
+from kuno.ui.modals import ConfigScreen, ConfirmActionScreen, ShortcutScreen, SplashScreen
 from kuno.ui.viewer import DescribeScreen, EventsScreen, ManifestScreen
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
     from pathlib import Path
 
-    import pytest
     from textual.containers import VerticalScroll
     from textual.pilot import Pilot
     from textual.widgets import Select
@@ -368,6 +370,41 @@ async def test_down_then_enter_runs_the_suggestion(
         assert m.explorer.current_view is ExplorerView.DEPLOYMENTS
         assert not m.explorer.command_bar_visible
         assert m.explorer.query_one("#command-input", Input).value == ""
+
+
+@pytest.mark.parametrize("raw", [":q", ":quit"])
+async def test_quit_command_exits_through_action_quit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str
+) -> None:
+    calls: list[str] = []
+    original = KunoApp.action_quit
+
+    async def spy(self: KunoApp) -> None:
+        calls.append("action_quit")
+        await original(self)
+
+    monkeypatch.setattr(KunoApp, "action_quit", spy)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        async with _mount_app(monkeypatch, tmp_path) as m:
+            await m.pilot.press("colon", *raw.lstrip(":"), "enter")
+            await _settle()
+            assert calls == ["action_quit"]
+            assert not m.app.is_running
+        gc.collect()
+    assert [str(w.message) for w in caught if "never awaited" in str(w.message)] == []
+
+
+async def test_help_command_lists_the_quit_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with _mount_app(monkeypatch, tmp_path) as m:
+        await m.pilot.press("colon", *"help", "enter")
+        await _settle()
+        screen = m.app.screen
+        assert isinstance(screen, ShortcutScreen)
+        listed = _content(screen.query_one("#shortcuts-commands", Static))
+        assert ":quit Quit kuno" in listed
 
 
 async def test_tab_never_focuses_the_info_panel(

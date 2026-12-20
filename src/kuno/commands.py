@@ -30,6 +30,7 @@ SimpleAction: TypeAlias = Literal[
     "help",
     "trigger",
     "suspend",
+    "quit",
 ]
 
 
@@ -256,6 +257,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("persistentvolumes",),
     ),
     CommandSpec("pvc", "List persistent volume claims", _fixed(SwitchViewCmd(ExplorerView.PVC))),
+    CommandSpec("quit", "Quit kuno", _fixed(SimpleCmd("quit")), aliases=("q",)),
     CommandSpec("refresh", "Refresh the current view", _fixed(SimpleCmd("refresh"))),
     CommandSpec(
         "replicasets",

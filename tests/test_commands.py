@@ -45,6 +45,7 @@ def _suggest(raw: str) -> list[str]:
         (":keys", SimpleCmd("keys")),
         (":config", SimpleCmd("config")),
         (":help", SimpleCmd("help")),
+        (":quit", SimpleCmd("quit")),
         (":del", SimpleCmd("delete")),
         (":pods", SwitchViewCmd(ExplorerView.PODS)),
         (":containers", SwitchViewCmd(ExplorerView.CONTAINERS)),
@@ -134,6 +135,8 @@ def test_parse_command_builds_every_command_variant(raw: str, expected: Command)
         (":sa", SwitchViewCmd(ExplorerView.SERVICEACCOUNTS)),
         (":sc", SwitchViewCmd(ExplorerView.STORAGECLASSES)),
         (":storageclass", SwitchViewCmd(ExplorerView.STORAGECLASSES)),
+        (":q", SimpleCmd("quit")),
+        (":quit", SimpleCmd("quit")),
     ],
 )
 def test_parse_command_resolves_aliases(raw: str, expected: Command) -> None:
@@ -176,6 +179,8 @@ def test_parse_command_strips_the_argument(raw: str, expected: Command) -> None:
         (":pods extra", "Command 'pods' does not take arguments"),
         (":about x", "Command 'about' does not take arguments"),
         (":clear-failed x", "Command 'clear-failed' does not take arguments"),
+        (":q extra", "Command 'q' does not take arguments"),
+        (":quit extra", "Command 'quit' does not take arguments"),
         (":ctx", "Command 'ctx' requires an argument"),
         (":ctx   ", "Command 'ctx' requires an argument"),
     ],
@@ -189,7 +194,7 @@ def test_command_names_are_unique_and_sorted() -> None:
     alias_count = sum(len(spec.aliases) for spec in COMMAND_SPECS)
 
     assert len(COMMAND_NAMES) == len(COMMAND_SPECS) + alias_count
-    assert len(COMMAND_NAMES) == 84
+    assert len(COMMAND_NAMES) == 86
     assert list(COMMAND_NAMES) == sorted(COMMAND_NAMES)
     assert len(set(COMMAND_NAMES)) == len(COMMAND_NAMES)
 
@@ -211,6 +216,7 @@ def test_command_descriptions_hang_off_the_canonical_specs() -> None:
     assert described[":ctx <context>"] == "Switch to the given context"
     assert described[":ns [namespace]"] == "Switch to the given namespace"
     assert described[":theme [theme]"] == "Set the theme, or reset it when unnamed"
+    assert described[":quit"] == "Quit kuno"
     assert len(COMMAND_DESCRIPTIONS) == len(COMMAND_SPECS)
 
 
@@ -248,6 +254,7 @@ def test_suggest_commands_keeps_a_typed_colon() -> None:
                 "ns",
             ],
         ),
+        ("q", ["q", "quit"]),
         ("zz", []),
         ("PODS", ["pods"]),
     ],
