@@ -262,3 +262,23 @@ async def test_sync_drops_duplicate_keys() -> None:
         await pilot.pause()
 
         assert table.row_count == 1
+
+
+async def test_sync_seeds_auto_width_columns_before_idle() -> None:
+    app = TableApp()
+    async with app.run_test():
+        table = app.query_one("#table", Table)
+        sync: TableSync[Row] = TableSync(table)
+        auto_columns = [
+            ColumnDef[Row]("Group", None, "group", _ready_cell),
+            ColumnDef[Row]("Scope", None, "scope", _status_cell),
+        ]
+        sync.setup_columns(name_width=24, columns=auto_columns, name_extractor=_name_cell)
+
+        sync.sync(
+            [Row("applications.argoproj.io", "argoproj.io", "Namespaced")],
+            key_fn=_key,
+            pending=set(),
+        )
+
+        assert "argoproj.io" in table.render_line(1).text

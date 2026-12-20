@@ -2,6 +2,20 @@ version = 1
 revision = 5
 requires-python = ">=3.11"
 
+[manifest]
+members = [
+    "kuno",
+    "kuno-argo-rollouts",
+    "kuno-argo-workflows",
+    "kuno-argocd",
+    "kuno-cert-manager",
+    "kuno-external-secrets",
+    "kuno-gateway-api",
+    "kuno-keda",
+    "kuno-prometheus",
+    "kuno-traefik",
+]
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -337,6 +351,51 @@ dependencies = [
     { name = "typing-extensions" },
 ]
 
+[package.optional-dependencies]
+all = [
+    { name = "kuno-argo-rollouts" },
+    { name = "kuno-argo-workflows" },
+    { name = "kuno-argocd" },
+    { name = "kuno-cert-manager" },
+    { name = "kuno-external-secrets" },
+    { name = "kuno-gateway-api" },
+    { name = "kuno-keda" },
+    { name = "kuno-prometheus" },
+    { name = "kuno-traefik" },
+]
+argo = [
+    { name = "kuno-argo-rollouts" },
+    { name = "kuno-argo-workflows" },
+    { name = "kuno-argocd" },
+]
+argo-rollouts = [
+    { name = "kuno-argo-rollouts" },
+]
+argo-workflows = [
+    { name = "kuno-argo-workflows" },
+]
+argocd = [
+    { name = "kuno-argocd" },
+]
+cert-manager = [
+    { name = "kuno-cert-manager" },
+]
+external-secrets = [
+    { name = "kuno-external-secrets" },
+]
+gateway-api = [
+    { name = "kuno-gateway-api" },
+]
+keda = [
+    { name = "kuno-keda" },
+]
+prometheus = [
+    { name = "kuno-prometheus" },
+]
+traefik = [
+    { name = "kuno-traefik" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
@@ -348,11 +407,33 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.5" },
+    { name = "kuno-argo-rollouts", marker = "extra == 'all'", editable = "packages/kuno-argo-rollouts" },
+    { name = "kuno-argo-rollouts", marker = "extra == 'argo'", editable = "packages/kuno-argo-rollouts" },
+    { name = "kuno-argo-rollouts", marker = "extra == 'argo-rollouts'", editable = "packages/kuno-argo-rollouts" },
+    { name = "kuno-argo-workflows", marker = "extra == 'all'", editable = "packages/kuno-argo-workflows" },
+    { name = "kuno-argo-workflows", marker = "extra == 'argo'", editable = "packages/kuno-argo-workflows" },
+    { name = "kuno-argo-workflows", marker = "extra == 'argo-workflows'", editable = "packages/kuno-argo-workflows" },
+    { name = "kuno-argocd", marker = "extra == 'all'", editable = "packages/kuno-argocd" },
+    { name = "kuno-argocd", marker = "extra == 'argo'", editable = "packages/kuno-argocd" },
+    { name = "kuno-argocd", marker = "extra == 'argocd'", editable = "packages/kuno-argocd" },
+    { name = "kuno-cert-manager", marker = "extra == 'all'", editable = "packages/kuno-cert-manager" },
+    { name = "kuno-cert-manager", marker = "extra == 'cert-manager'", editable = "packages/kuno-cert-manager" },
+    { name = "kuno-external-secrets", marker = "extra == 'all'", editable = "packages/kuno-external-secrets" },
+    { name = "kuno-external-secrets", marker = "extra == 'external-secrets'", editable = "packages/kuno-external-secrets" },
+    { name = "kuno-gateway-api", marker = "extra == 'all'", editable = "packages/kuno-gateway-api" },
+    { name = "kuno-gateway-api", marker = "extra == 'gateway-api'", editable = "packages/kuno-gateway-api" },
+    { name = "kuno-keda", marker = "extra == 'all'", editable = "packages/kuno-keda" },
+    { name = "kuno-keda", marker = "extra == 'keda'", editable = "packages/kuno-keda" },
+    { name = "kuno-prometheus", marker = "extra == 'all'", editable = "packages/kuno-prometheus" },
+    { name = "kuno-prometheus", marker = "extra == 'prometheus'", editable = "packages/kuno-prometheus" },
+    { name = "kuno-traefik", marker = "extra == 'all'", editable = "packages/kuno-traefik" },
+    { name = "kuno-traefik", marker = "extra == 'traefik'", editable = "packages/kuno-traefik" },
     { name = "orjson", specifier = ">=3.13.0" },
     { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "textual", specifier = ">=8.2.8" },
     { name = "typing-extensions", specifier = ">=4.12.0" },
 ]
+provides-extras = ["argocd", "argo-workflows", "argo-rollouts", "argo", "traefik", "cert-manager", "external-secrets", "gateway-api", "prometheus", "keda", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -361,6 +442,105 @@ dev = [
     { name = "ruff", specifier = ">=0.17.7" },
     { name = "ty", specifier = ">=1.4.0" },
 ]
+
+[[package]]
+name = "kuno-argo-rollouts"
+version = "0.1.0"
+source = { editable = "packages/kuno-argo-rollouts" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-argo-workflows"
+version = "0.1.0"
+source = { editable = "packages/kuno-argo-workflows" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-argocd"
+version = "0.1.0"
+source = { editable = "packages/kuno-argocd" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-cert-manager"
+version = "0.1.0"
+source = { editable = "packages/kuno-cert-manager" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-external-secrets"
+version = "0.1.0"
+source = { editable = "packages/kuno-external-secrets" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-gateway-api"
+version = "0.1.0"
+source = { editable = "packages/kuno-gateway-api" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-keda"
+version = "0.1.0"
+source = { editable = "packages/kuno-keda" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-prometheus"
+version = "0.1.0"
+source = { editable = "packages/kuno-prometheus" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
+
+[[package]]
+name = "kuno-traefik"
+version = "0.1.0"
+source = { editable = "packages/kuno-traefik" }
+dependencies = [
+    { name = "kuno" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "linkify-it-py"

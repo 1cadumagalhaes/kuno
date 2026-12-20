@@ -20,10 +20,16 @@ from typing_extensions import override
 
 from kuno import commands, models
 from kuno.config import DEFAULT_THEME, effective_hidden_namespaces
+from kuno.ext import (
+    ActionContext,
+    ExtraResourceSpec,
+    ResourceAction,
+    build_generic_crd_spec,
+    get_registry,
+)
 from kuno.k8s.client import KubeApiError
 from kuno.k8s.kubeconfig import UnknownContextError
 from kuno.k8s.resources import (
-    RESOURCE_SPECS,
     container_rows,
     delete_pods,
     delete_resource,
@@ -35,6 +41,7 @@ from kuno.k8s.resources import (
     list_namespaces,
     list_pods_for_workload,
     list_resources,
+    maybe_resource_spec,
     parse_row,
     read_resource_raw,
     render_describe_text,
@@ -45,7 +52,7 @@ from kuno.k8s.resources import (
 from kuno.ui.chrome import KunoScreen
 from kuno.ui.logs_screen import LogsScreen
 from kuno.ui.modals import AboutScreen, ConfigScreen, ConfirmActionScreen, ShortcutScreen
-from kuno.ui.registry import NAME_WIDTH, VIEW_SPECS, Capability
+from kuno.ui.registry import NAME_WIDTH, Capability, view_spec
 from kuno.ui.table import TableSync
 from kuno.ui.viewer import DescribeScreen, EventsScreen, ManifestScreen
 
@@ -54,6 +61,7 @@ if TYPE_CHECKING:
 
     from textual.app import ComposeResult
     from textual.binding import BindingType
+    from textual.notifications import SeverityLevel
     from textual.timer import Timer
 
     from kuno.k8s.client import KubeClient, WatchEvent
@@ -80,7 +88,7 @@ _AREA_ACTIONS: Mapping[str, Capability] = {
 
 @dataclass(frozen=True, slots=True)
 class DeleteConfirm:
-    view: models.ExplorerView
+    view: models.ViewId
     name: str
     namespace: str
 
@@ -155,7 +163,7 @@ class ExplorerScreen(KunoScreen[None]):
 
     def __init__(self) -> None:
         super().__init__()
-        self.current_view = models.ExplorerView.PODS
+        self.current_view: models.ViewId = models.ExplorerView.PODS
         self.show_hidden_namespaces = False
         self.info_visible = False
         self.container_pod_name: str | None = None
@@ -166,11 +174,12 @@ class ExplorerScreen(KunoScreen[None]):
         self._rows: list[models.ResourceRow] = []
         self._rows_by_key: dict[str, models.ResourceRow] = {}
         self._raw_by_key: dict[str, dict[str, object]] = {}
-        self._view_cache: dict[tuple[str, str, models.ExplorerView, str | None], _CachedView] = {}
+        self._view_cache: dict[tuple[str, str, models.ViewId, str | None], _CachedView] = {}
         self._visible_keys: list[str] = []
         self._table_sync: TableSync[models.ResourceRow] | None = None
-        self._history: list[tuple[models.ExplorerView, str | None]] = []
+        self._history: list[tuple[models.ViewId, str | None]] = []
         self._pending: set[str] = set()
+        self._pending_focus_name: str | None = None
         self._sort_column: str | None = None
         self._sort_reverse = False
         self._detail_key: str | None = None
@@ -215,7 +224,7 @@ class ExplorerScreen(KunoScreen[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         capability = _AREA_ACTIONS.get(action)
         if capability is not None:
-            return capability in VIEW_SPECS[self.current_view].capabilities
+            return capability in view_spec(self.current_view).capabilities
         return bool(self._history) if action == "go_back" else True
 
     def _target(self) -> tuple[str, str] | None:
@@ -231,17 +240,39 @@ class ExplorerScreen(KunoScreen[None]):
         )
 
     def _allow(self, capability: Capability) -> bool:
-        if capability in VIEW_SPECS[self.current_view].capabilities:
+        spec = view_spec(self.current_view)
+        if capability in spec.capabilities:
             return True
-        self.notify(f"Not available in {self.current_view.value}", severity="warning")
+        self.notify(f"Not available in {spec.title.lower()}", severity="warning")
         return False
+
+    def _notify_load_error(self, error: KubeApiError | UnknownContextError) -> None:
+        view = self.current_view
+        if (
+            isinstance(error, KubeApiError)
+            and error.status == 404
+            and isinstance(view, str)
+            and (api_spec := maybe_resource_spec(view)) is not None
+        ):
+            title = view_spec(view).title
+            resource = f"{api_spec.api_prefix}/{api_spec.plural}"
+            self.notify(
+                f"{title}: CRD not installed in this cluster ({resource})",
+                severity="error",
+            )
+            return
+        label = (
+            view.value if isinstance(view, models.ExplorerView) else view_spec(view).title.lower()
+        )
+        self.notify(f"{label}: {error}", severity="error")
 
     @work(exclusive=True, group="refresh")
     async def refresh_current_view(self) -> None:
         try:
             await self._reload()
         except (KubeApiError, UnknownContextError) as error:
-            self.notify(f"{self.current_view.value}: {error}", severity="error")
+            self._pending_focus_name = None
+            self._notify_load_error(error)
         finally:
             self.kuno_app.dismiss_splash()
 
@@ -249,7 +280,7 @@ class ExplorerScreen(KunoScreen[None]):
         target = self._target()
         view = self.current_view
         if target is None:
-            self._info.update(f"{VIEW_SPECS[view].singular}\n(startup not resolved)")
+            self._info.update(f"{view_spec(view).singular}\n(startup not resolved)")
             return
         context, namespace = target
         result = await list_resources(
@@ -261,12 +292,15 @@ class ExplorerScreen(KunoScreen[None]):
             show_hidden=self.show_hidden_namespaces,
             container_pod_name=self.container_pod_name,
         )
-        if view is not self.current_view:
+        if view != self.current_view:
             return
         self._adopt(result.items, result.raw_by_key)
         if (cache_key := self._cache_key(view, self.container_pod_name)) is not None:
             self._view_cache[cache_key] = _CachedView(list(result.items), dict(result.raw_by_key))
         self._sync_table()
+        if self._pending_focus_name is not None:
+            self._focus_key(self._pending_focus_name)
+            self._pending_focus_name = None
         self._update_chrome()
         self._update_info()
         self._load_namespaces(context, namespace)
@@ -277,27 +311,27 @@ class ExplorerScreen(KunoScreen[None]):
         items: list[models.ResourceRow],
         raw_by_key: Mapping[str, dict[str, object]] | None = None,
     ) -> None:
-        key_fn = VIEW_SPECS[self.current_view].key_fn
+        key_fn = view_spec(self.current_view).key_fn
         self._rows = list(items)
         self._rows_by_key = {key_fn(row): row for row in items}
         self._raw_by_key = {} if raw_by_key is None else dict(raw_by_key)
 
     def _cache_key(
-        self, view: models.ExplorerView, pod_name: str | None
-    ) -> tuple[str, str, models.ExplorerView, str | None] | None:
+        self, view: models.ViewId, pod_name: str | None
+    ) -> tuple[str, str, models.ViewId, str | None] | None:
         target = self._target()
         if target is None:
             return None
-        scope_ns = (
-            ""
-            if view in (models.ExplorerView.CONTEXTS, models.ExplorerView.NAMESPACES)
-            else target[1]
+        api_spec = maybe_resource_spec(view)
+        namespaced = (
+            api_spec.namespaced if api_spec is not None else view != models.ExplorerView.CONTEXTS
         )
+        scope_ns = target[1] if namespaced else ""
         return (target[0], scope_ns, view, pod_name)
 
-    def _raw_for(self, view: models.ExplorerView, name: str) -> Mapping[str, object] | None:
-        same_bucket = view is self.current_view or (
-            view is models.ExplorerView.PODS and self.current_view is models.ExplorerView.CONTAINERS
+    def _raw_for(self, view: models.ViewId, name: str) -> Mapping[str, object] | None:
+        same_bucket = view == self.current_view or (
+            view == models.ExplorerView.PODS and self.current_view == models.ExplorerView.CONTAINERS
         )
         if same_bucket and (raw := self._raw_by_key.get(name)) is not None:
             return raw
@@ -325,17 +359,15 @@ class ExplorerScreen(KunoScreen[None]):
         self.kuno_app.available_namespaces = names
 
     def _start_watch(self, namespace: str, resource_version: str) -> None:
-        spec = RESOURCE_SPECS.get(self.current_view)
+        spec = maybe_resource_spec(self.current_view)
         if spec is None or not spec.watchable or resource_version == "":
             return
         self._stop_polling()
         self._watch_view(self.current_view, namespace, resource_version)
 
     @work(exclusive=True, group="watch")
-    async def _watch_view(
-        self, view: models.ExplorerView, namespace: str, resource_version: str
-    ) -> None:
-        spec = RESOURCE_SPECS.get(view)
+    async def _watch_view(self, view: models.ViewId, namespace: str, resource_version: str) -> None:
+        spec = maybe_resource_spec(view)
         target = self._target()
         if spec is None or target is None:
             return
@@ -344,7 +376,7 @@ class ExplorerScreen(KunoScreen[None]):
             async for event in self.kuno_app.client(target[0]).watch(
                 resource_path(spec, namespace), resource_version=resource_version
             ):
-                if view is not self.current_view:
+                if view != self.current_view:
                     return
                 if event.event_type == "ERROR":
                     self.refresh_current_view()
@@ -428,7 +460,7 @@ class ExplorerScreen(KunoScreen[None]):
         self._update_info()
 
     def _ordered_rows(self) -> list[models.ResourceRow]:
-        keys = VIEW_SPECS[self.current_view].sort_keys
+        keys = view_spec(self.current_view).sort_keys
         key = None if self._sort_column is None else keys.get(self._sort_column)
         if key is None:
             return list(self._rows)
@@ -437,7 +469,7 @@ class ExplorerScreen(KunoScreen[None]):
     def _sync_table(self) -> None:
         if not self.is_mounted:
             return
-        spec = VIEW_SPECS[self.current_view]
+        spec = view_spec(self.current_view)
         if self._table_sync is None:
             self._table_sync = TableSync(self._table)
             self._table_sync.setup_columns(NAME_WIDTH, spec.columns, spec.name_cell)
@@ -466,7 +498,7 @@ class ExplorerScreen(KunoScreen[None]):
     def _update_chrome(self) -> None:
         if not self.is_mounted:
             return
-        spec = VIEW_SPECS[self.current_view]
+        spec = view_spec(self.current_view)
         title = spec.title
         if self.container_pod_name is not None:
             title = f"{title} ({self.container_pod_name})"
@@ -477,7 +509,12 @@ class ExplorerScreen(KunoScreen[None]):
         self._info_panel.border_title = spec.info_title
         target = self._target()
         context, namespace = ("-", "-") if target is None else target
-        self.update_status(extra=f"{len(self._rows)} {self.current_view.value}")
+        label = (
+            self.current_view.value
+            if isinstance(self.current_view, models.ExplorerView)
+            else spec.title.lower()
+        )
+        self.update_status(extra=f"{len(self._rows)} {label}")
         self.update_breadcrumb(
             [
                 (context, "breadcrumb"),
@@ -491,7 +528,7 @@ class ExplorerScreen(KunoScreen[None]):
             return
         row = self._highlighted_row()
         if row is None:
-            self._info.update(f"{VIEW_SPECS[self.current_view].singular}\n(nothing selected)")
+            self._info.update(f"{view_spec(self.current_view).singular}\n(nothing selected)")
             return
         if isinstance(row, models.PodRow):
             if (cached := self._raw_for(models.ExplorerView.PODS, row.name)) is not None:
@@ -540,10 +577,39 @@ class ExplorerScreen(KunoScreen[None]):
                 self._switch_context(name)
             case models.NamespaceRow(name=name):
                 self._switch_namespace(name)
+            case models.CrdRow() as crd:
+                self._open_crd(crd)
+            case models.CustomRow() as custom:
+                self._open_custom(custom)
             case None:
                 return
             case _:
                 self._set_info_visible(visible=True)
+
+    def _open_crd(self, crd: models.CrdRow) -> None:
+        registry = get_registry()
+        api_prefix = f"/apis/{crd.group}/{crd.version}"
+        existing = registry.find_by_api(api_prefix, crd.plural)
+        if existing is not None:
+            self._navigate(existing.view_id)
+            return
+        raw = self._raw_for(models.ExplorerView.CRDS, crd.name)
+        if raw is not None and (dynamic := build_generic_crd_spec(raw)) is not None:
+            registry.register_dynamic(dynamic)
+            self._navigate(dynamic.view_id)
+            return
+        self._set_info_visible(visible=True)
+
+    def _open_custom(self, row: models.CustomRow) -> None:
+        extra = (
+            get_registry().get_view(self.current_view)
+            if isinstance(self.current_view, str)
+            else None
+        )
+        if extra is not None and extra.on_select is not None:
+            self._run_extra_handler(extra, row, extra.on_select, refresh_after=False)
+            return
+        self._set_info_visible(visible=True)
 
     def _open_pod(self, pod: models.PodRow) -> None:
         if len(pod.containers) == 1:
@@ -585,11 +651,11 @@ class ExplorerScreen(KunoScreen[None]):
             )
         )
 
-    def _navigate(self, view: models.ExplorerView, pod_name: str | None = None) -> None:
+    def _navigate(self, view: models.ViewId, pod_name: str | None = None) -> None:
         self._history.append((self.current_view, self.container_pod_name))
         self._activate(view, pod_name)
 
-    def _activate(self, view: models.ExplorerView, pod_name: str | None) -> None:
+    def _activate(self, view: models.ViewId, pod_name: str | None) -> None:
         self._stop_polling()
         self.workers.cancel_group(self, "watch")
         if self._flush_timer is not None:
@@ -608,13 +674,15 @@ class ExplorerScreen(KunoScreen[None]):
         self._visible_keys = []
         if not self._restore_cached_view(view, pod_name):
             self._update_chrome()
+        elif self._pending_focus_name is not None:
+            self._focus_key(self._pending_focus_name)
         self.refresh_current_view()
 
-    def _restore_cached_view(self, view: models.ExplorerView, pod_name: str | None) -> bool:
+    def _restore_cached_view(self, view: models.ViewId, pod_name: str | None) -> bool:
         key = self._cache_key(view, pod_name)
         if key is not None and (cached := self._view_cache.get(key)) is not None:
             self._adopt(cached.items, cached.raw_by_key)
-        elif view is models.ExplorerView.CONTAINERS and pod_name is not None:
+        elif view == models.ExplorerView.CONTAINERS and pod_name is not None:
             raw_pod = self._raw_for(models.ExplorerView.PODS, pod_name)
             if raw_pod is None:
                 return False
@@ -655,7 +723,7 @@ class ExplorerScreen(KunoScreen[None]):
         self._activate(models.ExplorerView.PODS, None)
         self.notify(f"Namespace: {namespace}")
 
-    def _object_ref(self, row: models.ResourceRow) -> tuple[models.ExplorerView, str]:
+    def _object_ref(self, row: models.ResourceRow) -> tuple[models.ViewId, str]:
         if isinstance(row, models.ContainerRow):
             return models.ExplorerView.PODS, row.pod
         return self.current_view, row.name
@@ -701,7 +769,7 @@ class ExplorerScreen(KunoScreen[None]):
         self,
         screen: DescribeScreen,
         client: KubeClient,
-        view: models.ExplorerView,
+        view: models.ViewId,
         namespace: str,
         name: str,
     ) -> None:
@@ -748,14 +816,14 @@ class ExplorerScreen(KunoScreen[None]):
         context, namespace = target
         client = self.kuno_app.client(context)
         row = self._highlighted_row()
-        if row is None or "events" not in VIEW_SPECS[self.current_view].capabilities:
+        if row is None or "events" not in view_spec(self.current_view).capabilities:
             title = f"namespace/{namespace}"
             fetch: Callable[[], Awaitable[list[models.EventSummary]]] = partial(
                 list_namespace_events, client, namespace
             )
         else:
             view, name = self._object_ref(row)
-            title = f"{view.value}/{name}"
+            title = f"{view_spec(view).singular}/{name}"
             fetch = partial(get_resource_events, client, view, namespace, name)
         screen = EventsScreen(events=[], title=title, loading=True)
         self.app.push_screen(screen)
@@ -859,7 +927,7 @@ class ExplorerScreen(KunoScreen[None]):
 
     def action_restart_selected(self) -> None:
         selection = self._selection("restart")
-        if selection is not None:
+        if selection is not None and isinstance(self.current_view, models.ExplorerView):
             _, namespace, row = selection
             self._confirm_and_run(RestartConfirm(self.current_view, row.name, namespace))
 
@@ -914,10 +982,10 @@ class ExplorerScreen(KunoScreen[None]):
                     self._pending.add(name)
                     self._sync_table()
                     await delete_resource(client, view, namespace, name)
-                    self.notify(f"Deleted {view.value.removesuffix('s')}/{name}")
+                    self.notify(f"Deleted {view_spec(view).singular}/{name}")
                 case RestartConfirm(view=view, name=name, namespace=namespace):
                     await restart_resource(client, view, namespace, name)
-                    self.notify(f"Restarted {view.value.removesuffix('s')}/{name}")
+                    self.notify(f"Restarted {view_spec(view).singular}/{name}")
                 case ClearPodsConfirm(status=status, names=names, namespace=namespace):
                     result = await delete_pods(client, namespace, names)
                     self.notify(_clear_summary(status, result))
@@ -949,7 +1017,7 @@ class ExplorerScreen(KunoScreen[None]):
         self.refresh_current_view()
 
     def action_cycle_sort(self) -> None:
-        keys = tuple(VIEW_SPECS[self.current_view].sort_keys)
+        keys = tuple(view_spec(self.current_view).sort_keys)
         if not keys:
             self.notify("Nothing to sort in this view", severity="warning")
             return
@@ -1067,15 +1135,119 @@ class ExplorerScreen(KunoScreen[None]):
         self.execute_command(event.value if choice is None else choice)
 
     def on_key(self, event: events.Key) -> None:
-        if not self.command_bar_visible or not self._input.has_focus:
+        if self.command_bar_visible and self._input.has_focus:
+            if event.key == "down":
+                self._move_suggestion(1)
+            elif event.key == "up":
+                self._move_suggestion(-1)
+            else:
+                return
+            event.stop()
             return
-        if event.key == "down":
-            self._move_suggestion(1)
-        elif event.key == "up":
-            self._move_suggestion(-1)
-        else:
+        if not self.command_bar_visible and isinstance(self.current_view, str):
+            matched = self._extra_action_for_key(event)
+            if matched is not None:
+                extra, action = matched
+                event.stop()
+                self._start_extra_action(extra, action)
+
+    def _extra_action_for_key(
+        self, event: events.Key
+    ) -> tuple[ExtraResourceSpec, ResourceAction] | None:
+        if not isinstance(self.current_view, str):
+            return None
+        extra = get_registry().get_view(self.current_view)
+        if extra is None:
+            return None
+        for action in extra.actions:
+            if action.key == event.key or (
+                event.character is not None and action.key == event.character
+            ):
+                return extra, action
+        return None
+
+    def _build_action_context(self, row: models.CustomRow) -> ActionContext | None:
+        target = self._target()
+        if target is None:
+            return None
+        context, namespace = target
+        raw = row.raw or self._raw_for(self.current_view, row.name) or {}
+
+        def _navigate(view: models.ViewId, select_name: str | None = None) -> None:
+            self._pending_focus_name = select_name
+            self._navigate(view)
+
+        def _notify(message: str, severity: str = "information") -> None:
+            level: SeverityLevel = (
+                severity if severity in ("information", "warning", "error") else "information"
+            )
+            self.notify(message, severity=level)
+
+        return ActionContext(
+            client=self.kuno_app.client(context),
+            namespace=row.namespace or namespace,
+            name=row.name,
+            raw=raw,
+            row=row,
+            navigate=_navigate,
+            open_logs=self._push_logs,
+            notify=_notify,
+        )
+
+    def _start_extra_action(self, extra: ExtraResourceSpec, action: ResourceAction) -> None:
+        row = self._highlighted_row()
+        if not isinstance(row, models.CustomRow):
+            self.notify("Nothing selected", severity="warning")
             return
-        event.stop()
+        if action.confirm_title is not None:
+            self._confirm_extra_action(extra, action, row)
+            return
+        self._run_extra_handler(extra, row, action.handler, refresh_after=action.refresh_after)
+
+    @work(exclusive=True, group="mutate")
+    async def _confirm_extra_action(
+        self, extra: ExtraResourceSpec, action: ResourceAction, row: models.CustomRow
+    ) -> None:
+        title = action.confirm_title or action.label
+        message = action.confirm_message or f"Run {action.label.lower()} on {row.name}?"
+        if not await self.app.push_screen_wait(ConfirmActionScreen(title, message)):
+            return
+        await self._execute_extra_handler(
+            extra, row, action.handler, refresh_after=action.refresh_after
+        )
+
+    @work(exclusive=True, group="extra-action")
+    async def _run_extra_handler(
+        self,
+        extra: ExtraResourceSpec,
+        row: models.CustomRow,
+        handler: Callable[[ActionContext], Awaitable[str | None]],
+        *,
+        refresh_after: bool,
+    ) -> None:
+        await self._execute_extra_handler(extra, row, handler, refresh_after=refresh_after)
+
+    async def _execute_extra_handler(
+        self,
+        _extra: ExtraResourceSpec,
+        row: models.CustomRow,
+        handler: Callable[[ActionContext], Awaitable[str | None]],
+        *,
+        refresh_after: bool,
+    ) -> None:
+        ctx = self._build_action_context(row)
+        if ctx is None:
+            self.notify("Context is not resolved", severity="error")
+            return
+        try:
+            message = await handler(ctx)
+        except KubeApiError as error:
+            self.notify(str(error), severity="error")
+            return
+        if message is not None and message != "":
+            self.notify(message)
+        if refresh_after:
+            self.refresh_current_view()
 
     def execute_command(self, raw: str) -> None:
         try:
@@ -1090,6 +1262,8 @@ class ExplorerScreen(KunoScreen[None]):
         match command:
             case commands.SwitchViewCmd(view=view):
                 self._navigate(view)
+            case commands.ExtraActionCmd(action_command=cmd):
+                self._run_extra_command(cmd)
             case commands.SwitchContextCmd(context=context):
                 self._switch_context(context)
             case commands.SwitchNamespaceCmd(namespace=namespace):
@@ -1107,6 +1281,21 @@ class ExplorerScreen(KunoScreen[None]):
                 self._run_simple(action)
             case _:
                 assert_never(command)
+
+    def _run_extra_command(self, command_name: str) -> None:
+        extra = (
+            get_registry().get_view(self.current_view)
+            if isinstance(self.current_view, str)
+            else None
+        )
+        if extra is not None:
+            for action in extra.actions:
+                if action.command is not None and action.command.strip().lower() == command_name:
+                    self._start_extra_action(extra, action)
+                    return
+        self.notify(
+            f"Not available in {view_spec(self.current_view).title.lower()}", severity="warning"
+        )
 
     def _run_simple(self, action: commands.SimpleAction) -> None:
         match action:
@@ -1171,12 +1360,12 @@ def _confirmation(action: ConfirmAction) -> tuple[str, str]:
     match action:
         case DeleteConfirm(view=view, name=name, namespace=namespace):
             return (
-                f"Delete {view.value.removesuffix('s')}/{name}",
+                f"Delete {view_spec(view).singular}/{name}",
                 f"in {namespace}. This cannot be undone.",
             )
         case RestartConfirm(view=view, name=name, namespace=namespace):
             return (
-                f"Restart {view.value.removesuffix('s')}/{name}",
+                f"Restart {view_spec(view).singular}/{name}",
                 f"rolls out fresh pods in {namespace}.",
             )
         case ClearPodsConfirm(status=status, names=names, namespace=namespace):
