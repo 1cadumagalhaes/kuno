@@ -1,5 +1,5 @@
 
-.PHONY: format format-check lint lint-check lint-unsafe typecheck test run pre-commit check og og-check changelog-page changelog-page-check dev-tools tui-check
+.PHONY: format format-check lint lint-check lint-unsafe typecheck test run pre-commit check og og-check changelog-page changelog-page-check dev-tools tui-check tui-test
 
 ARGS :=
 TU_VERSION ?= 1.6.1
@@ -67,3 +67,6 @@ dev-tools:
 
 tui-check:
 	uv run python scripts/check_tui_terminal.py
+
+tui-test:
+	KUNO_REQUIRE_TU=1 uv run pytest -m terminal -v

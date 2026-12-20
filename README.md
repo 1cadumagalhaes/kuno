@@ -250,6 +250,7 @@ make check   # format + lint + typecheck + changelog + tests
 make run     # run against current kubeconfig
 make dev-tools  # install pinned tu (terminal-use) for real-terminal UI checks
 make tui-check  # run kuno under tu against a local fake Kubernetes API
+make tui-test   # run real-terminal pytest suite under tu
 ```
 
 `uv run python scripts/check_tui_terminal.py --png shot.png` saves a real-terminal PNG capture (add `--theme nord` to exercise a named theme).
