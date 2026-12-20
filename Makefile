@@ -47,6 +47,7 @@ check:
 	uv run ruff check .
 	uv run ty check --error-on-warning
 	uv run python scripts/changelog.py check
+	uv run python scripts/workspace_release.py check
 	uv run python scripts/build_changelog_page.py --check
 	uv run pytest
 

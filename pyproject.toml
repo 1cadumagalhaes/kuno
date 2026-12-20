@@ -37,28 +37,28 @@ dependencies = [
 kuno = "kuno.cli:main"
 
 [project.optional-dependencies]
-argocd = ["kuno-argocd>=0.1.0"]
-argo-workflows = ["kuno-argo-workflows>=0.1.0"]
-argo-rollouts = ["kuno-argo-rollouts>=0.1.0"]
-argo = ["kuno-argocd>=0.1.0", "kuno-argo-workflows>=0.1.0", "kuno-argo-rollouts>=0.1.0"]
-traefik = ["kuno-traefik>=0.1.0"]
-cert-manager = ["kuno-cert-manager>=0.1.0"]
-external-secrets = ["kuno-external-secrets>=0.1.0"]
-gateway-api = ["kuno-gateway-api>=0.1.0"]
-prometheus = ["kuno-prometheus>=0.1.0"]
-keda = ["kuno-keda>=0.1.0"]
-helm = ["kuno-helm>=0.1.0"]
+argocd = ["kuno-argocd==0.3.0"]
+argo-workflows = ["kuno-argo-workflows==0.3.0"]
+argo-rollouts = ["kuno-argo-rollouts==0.3.0"]
+argo = ["kuno-argocd==0.3.0", "kuno-argo-workflows==0.3.0", "kuno-argo-rollouts==0.3.0"]
+traefik = ["kuno-traefik==0.3.0"]
+cert-manager = ["kuno-cert-manager==0.3.0"]
+external-secrets = ["kuno-external-secrets==0.3.0"]
+gateway-api = ["kuno-gateway-api==0.3.0"]
+prometheus = ["kuno-prometheus==0.3.0"]
+keda = ["kuno-keda==0.3.0"]
+helm = ["kuno-helm==0.3.0"]
 all = [
-    "kuno-argocd>=0.1.0",
-    "kuno-argo-workflows>=0.1.0",
-    "kuno-argo-rollouts>=0.1.0",
-    "kuno-traefik>=0.1.0",
-    "kuno-cert-manager>=0.1.0",
-    "kuno-external-secrets>=0.1.0",
-    "kuno-gateway-api>=0.1.0",
-    "kuno-prometheus>=0.1.0",
-    "kuno-keda>=0.1.0",
-    "kuno-helm>=0.1.0",
+    "kuno-argocd==0.3.0",
+    "kuno-argo-workflows==0.3.0",
+    "kuno-argo-rollouts==0.3.0",
+    "kuno-traefik==0.3.0",
+    "kuno-cert-manager==0.3.0",
+    "kuno-external-secrets==0.3.0",
+    "kuno-gateway-api==0.3.0",
+    "kuno-prometheus==0.3.0",
+    "kuno-keda==0.3.0",
+    "kuno-helm==0.3.0",
 ]
 
 [build-system]

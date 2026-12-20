@@ -452,7 +452,7 @@ dev = [
 
 [[package]]
 name = "kuno-argo-rollouts"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-argo-rollouts" }
 dependencies = [
     { name = "kuno" },
@@ -463,7 +463,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-argo-workflows"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-argo-workflows" }
 dependencies = [
     { name = "kuno" },
@@ -474,7 +474,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-argocd"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-argocd" }
 dependencies = [
     { name = "kuno" },
@@ -485,7 +485,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-cert-manager"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-cert-manager" }
 dependencies = [
     { name = "kuno" },
@@ -496,7 +496,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-external-secrets"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-external-secrets" }
 dependencies = [
     { name = "kuno" },
@@ -507,7 +507,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-gateway-api"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-gateway-api" }
 dependencies = [
     { name = "kuno" },
@@ -518,7 +518,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-helm"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-helm" }
 dependencies = [
     { name = "kuno" },
@@ -529,7 +529,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-keda"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-keda" }
 dependencies = [
     { name = "kuno" },
@@ -540,7 +540,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-prometheus"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-prometheus" }
 dependencies = [
     { name = "kuno" },
@@ -551,7 +551,7 @@ requires-dist = [{ name = "kuno", editable = "." }]
 
 [[package]]
 name = "kuno-traefik"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/kuno-traefik" }
 dependencies = [
     { name = "kuno" },
