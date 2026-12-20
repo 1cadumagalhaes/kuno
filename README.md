@@ -47,7 +47,7 @@ uv run python -m kuno
 ## Usage
 
 ```
-kuno [-c CONTEXT] [-n NAMESPACE] [-A] [--readonly] [-d]
+kuno [-c CONTEXT] [-n NAMESPACE] [-A] [--readonly] [--kubeconfig PATH] [-d]
 ```
 
 | flag | description |
@@ -56,6 +56,7 @@ kuno [-c CONTEXT] [-n NAMESPACE] [-A] [--readonly] [-d]
 | `-n`, `--ns`, `--namespace` | Namespace to use (overrides config default) |
 | `-A`, `--all-namespaces` | List namespaced resources across all namespaces |
 | `--readonly`, `--read-only` | Start in read-only mode (shows `[RO]` and disables mutations) |
+| `--kubeconfig` | Path to kubeconfig file (overrides `KUBECONFIG` and default `~/.kube/config`) |
 | `-d`, `--debug` | Write debug output to `/tmp/kuno_debug.log` |
 | `-v`, `--version` | Print the kuno version |
 
@@ -85,10 +86,11 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `N` | Jump to **Namespaces** view |
 | `P` | Jump to **Pods** view |
 | `h` | Show / hide **hidden namespaces** |
-| `ctrl+d` | **Delete** selected resource (with confirmation) |
+| `ctrl+d` | **Delete** selected resource (with confirmation), or **stop** active tunnel in `:pf` |
 | `ctrl+r` | **Restart** selected deployment/statefulset/daemonset (with confirmation) |
 | `t` | **Trigger** selected CronJob as a manual Job (with confirmation) |
-| `s` | **Suspend / resume** selected CronJob (with confirmation) |
+| `s` | Open **Shell** in selected pod/container (blocked in `[RO]`), or **suspend / resume** selected CronJob |
+| `F` | **Port-forward** selected pod or service (allowed in `[RO]`) |
 | `ctrl+x` | **Clear failed** pods in current namespace (with confirmation) |
 | `ctrl+e` | View **Events** |
 | `ctrl+o` | **Sort** cycle |
@@ -130,6 +132,8 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `:namespaces` / `:ns [name\|all]` / `:namespace [name\|all]` | switch namespace, or list across all namespaces |
 | `:ctx <name>` | switch context |
 | `:logs` | open logs for selected resource |
+| `:shell` / `:exec` | open an interactive shell in the selected pod or container |
+| `:pf` / `:portforward` / `:portforwards` | list active port-forwards |
 | `:yaml` | view raw manifest |
 | `:describe` | describe output with inline events |
 | `:events` | view events |

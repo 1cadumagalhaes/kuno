@@ -48,6 +48,7 @@ def _suggest(raw: str) -> list[str]:
         (":quit", SimpleCmd("quit")),
         (":del", SimpleCmd("delete")),
         (":pods", SwitchViewCmd(ExplorerView.PODS)),
+        (":portforwards", SwitchViewCmd(ExplorerView.PORTFORWARDS)),
         (":containers", SwitchViewCmd(ExplorerView.CONTAINERS)),
         (":contexts", SwitchViewCmd(ExplorerView.CONTEXTS)),
         (":crds", SwitchViewCmd(ExplorerView.CRDS)),
@@ -87,6 +88,7 @@ def _suggest(raw: str) -> list[str]:
         (":storageclasses", SwitchViewCmd(ExplorerView.STORAGECLASSES)),
         (":suspend", SimpleCmd("suspend")),
         (":trigger", SimpleCmd("trigger")),
+        (":shell", SimpleCmd("shell")),
     ],
 )
 def test_parse_command_builds_every_command_variant(raw: str, expected: Command) -> None:
@@ -137,6 +139,11 @@ def test_parse_command_builds_every_command_variant(raw: str, expected: Command)
         (":storageclass", SwitchViewCmd(ExplorerView.STORAGECLASSES)),
         (":q", SimpleCmd("quit")),
         (":quit", SimpleCmd("quit")),
+        (":pf", SwitchViewCmd(ExplorerView.PORTFORWARDS)),
+        (":portforward", SwitchViewCmd(ExplorerView.PORTFORWARDS)),
+        (":portforwards", SwitchViewCmd(ExplorerView.PORTFORWARDS)),
+        (":exec", SimpleCmd("shell")),
+        (":shell", SimpleCmd("shell")),
     ],
 )
 def test_parse_command_resolves_aliases(raw: str, expected: Command) -> None:
@@ -181,6 +188,8 @@ def test_parse_command_strips_the_argument(raw: str, expected: Command) -> None:
         (":clear-failed x", "Command 'clear-failed' does not take arguments"),
         (":q extra", "Command 'q' does not take arguments"),
         (":quit extra", "Command 'quit' does not take arguments"),
+        (":pf extra", "Command 'pf' does not take arguments"),
+        (":shell extra", "Command 'shell' does not take arguments"),
         (":ctx", "Command 'ctx' requires an argument"),
         (":ctx   ", "Command 'ctx' requires an argument"),
     ],
@@ -194,7 +203,7 @@ def test_command_names_are_unique_and_sorted() -> None:
     alias_count = sum(len(spec.aliases) for spec in COMMAND_SPECS)
 
     assert len(COMMAND_NAMES) == len(COMMAND_SPECS) + alias_count
-    assert len(COMMAND_NAMES) == 86
+    assert len(COMMAND_NAMES) == 91
     assert list(COMMAND_NAMES) == sorted(COMMAND_NAMES)
     assert len(set(COMMAND_NAMES)) == len(COMMAND_NAMES)
 
@@ -213,6 +222,8 @@ def test_command_descriptions_hang_off_the_canonical_specs() -> None:
     described = dict(COMMAND_DESCRIPTIONS)
 
     assert described[":pods"] == "List pods"
+    assert described[":portforwards"] == "List active port-forwards"
+    assert described[":shell"] == "Open an interactive shell in the selected pod"
     assert described[":ctx <context>"] == "Switch to the given context"
     assert described[":ns [namespace]"] == "Switch to the given namespace"
     assert described[":theme [theme]"] == "Set the theme, or reset it when unnamed"
@@ -228,7 +239,7 @@ def test_suggest_commands_lists_every_command_without_a_prefix() -> None:
 
 def test_suggest_commands_keeps_a_typed_colon() -> None:
     assert _suggest(":") == [f":{name}" for name in COMMAND_NAMES]
-    assert _suggest("  :po") == [":poddisruptionbudgets", ":pods"]
+    assert _suggest("  :po") == [":poddisruptionbudgets", ":pods", ":portforward", ":portforwards"]
     assert _suggest("\t:pv") == [":pv", ":pvc"]
 
 
@@ -255,6 +266,9 @@ def test_suggest_commands_keeps_a_typed_colon() -> None:
             ],
         ),
         ("q", ["q", "quit"]),
+        ("pf", ["pf"]),
+        ("sh", ["shell"]),
+        ("ex", ["exec"]),
         ("zz", []),
         ("PODS", ["pods"]),
     ],

@@ -107,6 +107,7 @@ def merge_startup_config(config: KunoConfig, cli_config: StartupConfig) -> Start
         namespace=_text(cli_config.namespace) or _text(config.default_namespace),
         all_namespaces=cli_config.all_namespaces,
         read_only=cli_config.read_only,
+        kubeconfig=_text(cli_config.kubeconfig),
     )
 
 

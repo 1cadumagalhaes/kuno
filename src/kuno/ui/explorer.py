@@ -29,6 +29,14 @@ from kuno.ext import (
 )
 from kuno.k8s.client import KubeApiError
 from kuno.k8s.kubeconfig import UnknownContextError
+from kuno.k8s.kubectl import (
+    KubectlNotFoundError,
+    PortForwardError,
+    build_exec_command,
+    extract_target_ports,
+    find_kubectl,
+    run_exec_session,
+)
 from kuno.k8s.resources import (
     DeletePodsResult,
     ListResult,
@@ -54,7 +62,14 @@ from kuno.k8s.resources import (
 )
 from kuno.ui.chrome import KunoScreen
 from kuno.ui.logs_screen import LogsScreen
-from kuno.ui.modals import AboutScreen, ConfigScreen, ConfirmActionScreen, ShortcutScreen
+from kuno.ui.modals import (
+    AboutScreen,
+    ConfigScreen,
+    ConfirmActionScreen,
+    ContainerPickerScreen,
+    PortForwardScreen,
+    ShortcutScreen,
+)
 from kuno.ui.registry import (
     ALL_NS_NAME_WIDTH,
     Capability,
@@ -99,6 +114,7 @@ _AREA_ACTIONS: Mapping[str, Capability] = {
     "toggle_hidden_namespaces": "toggle_hidden",
     "trigger_cronjob": "trigger",
     "toggle_suspend_cronjob": "suspend",
+    "open_port_forward": "portforward",
 }
 
 
@@ -288,7 +304,8 @@ class ExplorerScreen(KunoScreen[None]):
         Binding("ctrl+d", "delete_selected", show=False),
         Binding("ctrl+r", "restart_selected", show=False),
         Binding("t", "trigger_cronjob", "Trigger", show=False),
-        Binding("s", "toggle_suspend_cronjob", "Suspend", show=False),
+        Binding("s", "context_s", "Shell/Suspend", show=False),
+        Binding("F", "open_port_forward", "Port-Forward", show=False),
         Binding("ctrl+e", "events_selected", show=False),
         Binding("ctrl+x", "clear_failed", show=False),
         Binding("i", "toggle_info", "Info"),
@@ -383,14 +400,26 @@ class ExplorerScreen(KunoScreen[None]):
         self._command_area.display = False
         self._info_panel.display = self.info_visible
         self._table.focus()
+        self.kuno_app.port_forwards.set_on_change(self._on_port_forwards_change)
         self._update_chrome()
         self.refresh_current_view()
 
     def on_unmount(self) -> None:
         self._stop_polling()
+        self.kuno_app.port_forwards.set_on_change(None)
+
+    def _on_port_forwards_change(self) -> None:
+        if not self.is_mounted:
+            return
+        self._update_chrome()
+        if self.current_view is models.ExplorerView.PORTFORWARDS:
+            self.refresh_current_view()
 
     @override
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "context_s":
+            caps = self._active_view_spec().capabilities
+            return "shell" in caps or "suspend" in caps
         capability = _AREA_ACTIONS.get(action)
         if capability is not None:
             return capability in self._active_view_spec().capabilities
@@ -404,7 +433,9 @@ class ExplorerScreen(KunoScreen[None]):
 
     def _is_namespaced_view(self, view: models.ViewId) -> bool:
         api_spec = maybe_resource_spec(view)
-        return api_spec.namespaced if api_spec is not None else view != models.ExplorerView.CONTEXTS
+        if api_spec is not None:
+            return api_spec.namespaced
+        return view not in (models.ExplorerView.CONTEXTS, models.ExplorerView.PORTFORWARDS)
 
     def _effective_namespace(self, view: models.ViewId) -> str | None:
         target = self._target()
@@ -472,9 +503,22 @@ class ExplorerScreen(KunoScreen[None]):
         finally:
             self.kuno_app.dismiss_splash()
 
+    def _reload_port_forwards(self) -> None:
+        self._stop_polling()
+        self._adopt(list(self.kuno_app.port_forwards.rows()), {})
+        self._sync_table()
+        if self._pending_focus_name is not None:
+            self._focus_pending(self._pending_focus_name)
+            self._pending_focus_name = None
+        self._update_chrome()
+        self._update_info()
+
     async def _reload(self) -> None:
-        target = self._target()
         view = self.current_view
+        if view == models.ExplorerView.PORTFORWARDS:
+            self._reload_port_forwards()
+            return
+        target = self._target()
         if target is None:
             self._info.update(f"{view_spec(view).singular}\n(startup not resolved)")
             return
@@ -506,6 +550,7 @@ class ExplorerScreen(KunoScreen[None]):
             container_pod_name=self.container_pod_name,
             label_selector=label_selector,
             field_selector=field_selector,
+            config_file=self.kuno_app.startup_config.kubeconfig,
         )
         if view != self.current_view:
             return
@@ -1199,6 +1244,7 @@ class ExplorerScreen(KunoScreen[None]):
             namespace=namespace,
             all_namespaces=all_namespaces,
             read_only=self.kuno_app.startup_config.read_only,
+            kubeconfig=self.kuno_app.startup_config.kubeconfig,
         )
 
     def _enable_all_namespaces(self) -> None:
@@ -1529,7 +1575,126 @@ class ExplorerScreen(KunoScreen[None]):
         row_ns = self._row_namespace(row, namespace)
         self._confirm_and_run(SuspendCronJobConfirm(row.name, row_ns, suspend))
 
+    def action_context_s(self) -> None:
+        caps = self._active_view_spec().capabilities
+        if "shell" in caps:
+            self.action_open_shell()
+        elif "suspend" in caps:
+            self.action_toggle_suspend_cronjob()
+
+    def action_open_shell(self) -> None:
+        self._run_shell_flow()
+
+    async def _resolve_shell_target(
+        self, row: models.ResourceRow, namespace: str
+    ) -> tuple[str, str, str] | None:
+        if isinstance(row, models.PodRow):
+            containers = tuple(dict.fromkeys((*row.containers, *row.ephemeral_containers)))
+            if not containers:
+                self.notify("Pod has no containers", severity="warning")
+                return None
+            if len(containers) == 1:
+                container = containers[0]
+            else:
+                picked = await self.app.push_screen_wait(
+                    ContainerPickerScreen(row.name, containers)
+                )
+                if picked is None:
+                    return None
+                container = picked
+            return row.name, container, self._row_namespace(row, namespace)
+        if isinstance(row, models.ContainerRow):
+            return row.pod, row.name, self._row_namespace(row, namespace)
+        self.notify("Select a pod or container", severity="warning")
+        return None
+
+    @work(exclusive=True, group="shell")
+    async def _run_shell_flow(self) -> None:
+        if not self._require_writable("shell"):
+            return
+        selection = self._selection("shell")
+        if selection is None:
+            return
+        context, namespace, row = selection
+        resolved = await self._resolve_shell_target(row, namespace)
+        if resolved is None:
+            return
+        pod_name, container, pod_ns = resolved
+        try:
+            cmd = build_exec_command(
+                context=context,
+                namespace=pod_ns,
+                pod=pod_name,
+                container=container,
+                kubeconfig=self.kuno_app.startup_config.kubeconfig,
+            )
+        except KubectlNotFoundError as error:
+            self.notify(str(error), severity="error")
+            return
+        try:
+            with self.app.suspend():
+                returncode = run_exec_session(cmd)
+        except OSError as error:
+            self.notify(str(error), severity="error")
+            return
+        if returncode != 0:
+            self.notify(f"Shell exited with code {returncode}", severity="warning")
+        self.refresh_current_view()
+
+    def action_open_port_forward(self) -> None:
+        self._run_port_forward_flow()
+
+    @work(exclusive=True, group="portforward")
+    async def _run_port_forward_flow(self) -> None:
+        selection = self._selection("portforward")
+        if selection is None:
+            return
+        context, namespace, row = selection
+        if isinstance(row, models.PodRow):
+            target, target_kind = f"pod/{row.name}", "pod"
+        elif isinstance(row, models.ServiceRow):
+            target, target_kind = f"svc/{row.name}", "service"
+        else:
+            self.notify("Select a pod or service", severity="warning")
+            return
+        row_ns = self._row_namespace(row, namespace)
+        try:
+            find_kubectl("port-forward")
+        except KubectlNotFoundError as error:
+            self.notify(str(error), severity="error")
+            return
+        ports = extract_target_ports(
+            self._raw_for(self.current_view, row.name, row_ns),
+            target_kind=target_kind,
+        )
+        request = await self.app.push_screen_wait(PortForwardScreen(target, row_ns, ports))
+        if request is None:
+            return
+        try:
+            pf_row = await self.kuno_app.port_forwards.start(
+                context=context,
+                namespace=row_ns,
+                target=target,
+                local_port=request.local_port,
+                remote_port=request.remote_port,
+                address=request.address,
+                kubeconfig=self.kuno_app.startup_config.kubeconfig,
+            )
+        except (KubectlNotFoundError, PortForwardError, ValueError, OSError) as error:
+            self.notify(str(error), severity="error")
+            return
+        bound = f"{pf_row.address}:{pf_row.local_port or 'auto'}"
+        self.notify(f"Forwarding {bound} -> {target}:{pf_row.remote_port} (:pf to manage)")
+        self._update_chrome()
+
     def action_delete_selected(self) -> None:
+        if self.current_view is models.ExplorerView.PORTFORWARDS:
+            row = self._highlighted_row()
+            if not isinstance(row, models.PortForwardRow):
+                self.notify("Nothing selected", severity="warning")
+                return
+            self._stop_port_forward(row)
+            return
         if not self._require_writable("delete"):
             return
         selection = self._selection("delete")
@@ -1537,6 +1702,14 @@ class ExplorerScreen(KunoScreen[None]):
             _, namespace, row = selection
             row_ns = self._row_namespace(row, namespace)
             self._confirm_and_run(DeleteConfirm(self.current_view, row.name, row_ns))
+
+    @work(exclusive=True, group="portforward-stop")
+    async def _stop_port_forward(self, row: models.PortForwardRow) -> None:
+        await self.kuno_app.port_forwards.stop(row.tunnel_id)
+        bound = f"{row.address}:{row.local_port or 'auto'}"
+        self.notify(f"Stopped port-forward {row.name} ({bound} -> {row.remote_port})")
+        self.refresh_current_view()
+        self._update_chrome()
 
     def action_restart_selected(self) -> None:
         if not self._require_writable("restart"):
@@ -2022,7 +2195,7 @@ class ExplorerScreen(KunoScreen[None]):
         match action:
             case "logs" | "yaml" | "describe" | "events":
                 self._run_viewer(action)
-            case "delete" | "restart":
+            case "delete" | "restart" | "shell":
                 self._run_row_action(action)
             case "trigger" | "suspend":
                 self._run_cronjob_action(action)
@@ -2049,11 +2222,13 @@ class ExplorerScreen(KunoScreen[None]):
             case "quit":
                 self.run_worker(self.app.action_quit(), group="quit", exclusive=True)
 
-    def _run_row_action(self, action: Literal["delete", "restart"]) -> None:
+    def _run_row_action(self, action: Literal["delete", "restart", "shell"]) -> None:
         if action == "delete":
             self.action_delete_selected()
-        else:
+        elif action == "restart":
             self.action_restart_selected()
+        else:
+            self.action_open_shell()
 
     def _run_cronjob_action(self, action: Literal["trigger", "suspend"]) -> None:
         if action == "trigger":

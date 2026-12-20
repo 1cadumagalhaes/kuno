@@ -25,6 +25,7 @@ from kuno.k8s.kubeconfig import (
     load_available_context_names,
     resolve_startup_targets,
 )
+from kuno.k8s.kubectl import PortForwardManager
 from kuno.state import KunoState
 from kuno.system_theme import build_system_theme
 from kuno.ui.explorer import ExplorerScreen, ExplorerTable
@@ -33,6 +34,8 @@ from kuno.ui.modals import (
     AboutScreen,
     ConfigScreen,
     ConfirmActionScreen,
+    ContainerPickerScreen,
+    PortForwardScreen,
     ShortcutScreen,
     SplashScreen,
 )
@@ -51,6 +54,7 @@ __all__ = [
     "AboutScreen",
     "ConfigScreen",
     "ConfirmActionScreen",
+    "ContainerPickerScreen",
     "DescribeScreen",
     "EventsScreen",
     "ExplorerScreen",
@@ -58,6 +62,7 @@ __all__ = [
     "KunoApp",
     "LogsScreen",
     "ManifestScreen",
+    "PortForwardScreen",
     "ShortcutScreen",
     "SplashScreen",
 ]
@@ -94,6 +99,7 @@ class KunoApp(App[None]):
         self.resolved_startup_config: StartupConfig | None = None
         self.available_contexts: list[str] = []
         self.available_namespaces: list[str] = []
+        self.port_forwards = PortForwardManager()
         self.debug_enabled = False
         self._terminal_palette = terminal_palette
         self._show_splash = show_splash
@@ -119,12 +125,14 @@ class KunoApp(App[None]):
     def _resolve_targets(self) -> bool:
         """Load the reachable contexts and the startup target, reporting failures."""
         try:
-            self.available_contexts = load_available_context_names()
-            resolved = resolve_startup_targets(self.startup_config)
+            kubeconfig = self.startup_config.kubeconfig
+            self.available_contexts = load_available_context_names(kubeconfig)
+            resolved = resolve_startup_targets(self.startup_config, kubeconfig)
             self.resolved_startup_config = replace(
                 resolved,
                 all_namespaces=self.startup_config.all_namespaces,
                 read_only=self.startup_config.read_only,
+                kubeconfig=kubeconfig,
             )
         except UnknownContextError as error:
             self.notify(str(error), severity="error", timeout=10)
@@ -142,7 +150,9 @@ class KunoApp(App[None]):
     def client(self, context: str) -> KubeClient:
         """Return the pooled client for ``context``, connecting it on first use."""
         if context not in self._clients:
-            self._clients[context] = KubeClient(context, reusable=True)
+            self._clients[context] = KubeClient(
+                context, self.startup_config.kubeconfig, reusable=True
+            )
         return self._clients[context]
 
     async def invalidate_client(self, context: str) -> None:
@@ -152,7 +162,8 @@ class KunoApp(App[None]):
             await pooled.invalidate()
 
     async def on_unmount(self) -> None:
-        """Close every pooled client; reuse keeps their sessions open until now."""
+        """Stop active port-forwards and close every pooled client."""
+        await self.port_forwards.stop_all()
         clients = list(self._clients.values())
         self._clients.clear()
         for pooled in clients:
