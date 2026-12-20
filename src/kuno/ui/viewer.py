@@ -26,13 +26,15 @@ from kuno.ui.chrome import KunoScreen
 from kuno.ui.table import ColumnDef, TableSync
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
     from textual.app import ComposeResult
     from textual.binding import BindingType
     from textual.events import Key
     from textual.theme import Theme
     from textual.widget import Widget
+
+    from kuno.k8s.client import WatchEvent
 
 _KEY_RE = re.compile(r"^\s*(?:-\s+)?[\w\"'][^:]*:")
 _MASK = "••••••••"
@@ -46,7 +48,14 @@ _SCROLL_BINDINGS: tuple[BindingType, ...] = (
     ("G", "edge('bottom')", "Bottom"),
 )
 _EVENT_COLUMNS: tuple[ColumnDef[EventSummary], ...] = (
-    ColumnDef("Type", 7, "type", lambda event: event.event_type),
+    ColumnDef(
+        "Type",
+        7,
+        "type",
+        lambda event: (
+            ("Warning", "bold yellow") if event.event_type == "Warning" else event.event_type
+        ),
+    ),
     ColumnDef("Reason", 16, "reason", lambda event: event.reason),
     ColumnDef("Age", 10, "age", lambda event: format_age(event.age_seconds)),
     ColumnDef("Count", 6, "count", lambda event: str(event.count)),
@@ -386,6 +395,7 @@ class EventsScreen(SearchableScreen):
     """Filterable events table with a detail panel for the highlighted event."""
 
     BINDINGS: ClassVar[list[BindingType]] = [
+        ("w", "toggle_warnings", "Warnings"),
         ("d", "toggle_detail", "Detail"),
         ("j", "move(1)", ""),
         ("k", "move(-1)", ""),
@@ -393,13 +403,22 @@ class EventsScreen(SearchableScreen):
         ("G", "edge('bottom')", "Bottom"),
     ]
 
-    def __init__(self, *, events: list[EventSummary], title: str, loading: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        events: list[EventSummary],
+        title: str,
+        loading: bool = False,
+        warnings_only: bool = False,
+    ) -> None:
         super().__init__()
         self._kind = "Events"
         self._resource = title
         self._loading = loading
+        self.warnings_only = warnings_only
+        self._watch_live = False
         self._all = list(events)
-        self._events = list(events)
+        self._events = self._filter_events("")
         self._table = DataTable[str | Text](id="events-table")
         self._sync = TableSync[EventSummary](self._table)
         self._panel = self._table
@@ -418,6 +437,7 @@ class EventsScreen(SearchableScreen):
     @override
     def on_mount(self) -> None:
         super().on_mount()
+        self._update_border_title()
         self._table.cursor_type = "row"
         self._table.zebra_stripes = True
         self._detail_panel.border_title = "Detail"
@@ -425,14 +445,32 @@ class EventsScreen(SearchableScreen):
         self._sync.setup_columns(26, _EVENT_COLUMNS, lambda event: event.name)
         self.sync_rows()
 
+    def _update_border_title(self) -> None:
+        title = f"{self._kind} — {self._resource}"
+        if self.warnings_only:
+            title = f"{title} \\[Warnings]"
+        if self._watch_live:
+            title = f"{title} · live"
+        self._panel.border_title = title
+
+    def _filter_events(self, term: str) -> list[EventSummary]:
+        return [
+            event
+            for event in self._all
+            if (not self.warnings_only or event.event_type == "Warning")
+            and (not term or term in _haystack(event))
+        ]
+
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         self.show_row(event.cursor_row)
 
     @override
     def apply_search(self, term: str) -> None:
-        self._events = [event for event in self._all if not term or term in _haystack(event)]
+        self._events = self._filter_events(term)
         self.sync_rows()
-        self._match_status.update(f"{len(self._events)}/{len(self._all)}" if term else "")
+        self._match_status.update(
+            f"{len(self._events)}/{len(self._all)}" if term or self.warnings_only else ""
+        )
 
     def sync_rows(self) -> None:
         self._sync.sync(self._events, lambda event: event.name, set())
@@ -447,15 +485,66 @@ class EventsScreen(SearchableScreen):
         self._all = list(events)
         term = self._search.value.strip().lower()
         if not self.is_mounted:
-            self._events = [event for event in self._all if not term or term in _haystack(event)]
+            self._events = self._filter_events(term)
             return
         self.apply_search(term)
+
+    def start_watch(
+        self,
+        stream_factory: Callable[[], AsyncIterator[WatchEvent]],
+        parse_event: Callable[[Mapping[str, object]], EventSummary | None],
+    ) -> None:
+        """Stream live watch events into the table until stopped or errored."""
+        self._watch_events(stream_factory, parse_event)
+
+    def _apply_watch_event(self, event_type: str, summary: EventSummary) -> None:
+        if event_type == "DELETED":
+            self._all = [event for event in self._all if event.name != summary.name]
+        else:
+            updated = [event for event in self._all if event.name != summary.name]
+            updated.append(summary)
+            updated.sort(key=lambda event: (-(event.age_seconds or 0), event.name))
+            self._all = updated
+        term = self._search.value.strip().lower()
+        if self.is_mounted:
+            self.apply_search(term)
+        else:
+            self._events = self._filter_events(term)
+
+    @work(exclusive=True, group="events-watch")
+    async def _watch_events(
+        self,
+        stream_factory: Callable[[], AsyncIterator[WatchEvent]],
+        parse_event: Callable[[Mapping[str, object]], EventSummary | None],
+    ) -> None:
+        self._watch_live = True
+        if self.is_mounted:
+            self._update_border_title()
+        try:
+            async for watch_event in stream_factory():
+                if watch_event.event_type == "ERROR":
+                    break
+                summary = parse_event(watch_event.obj)
+                if summary is None:
+                    continue
+                self._apply_watch_event(watch_event.event_type, summary)
+        except KubeApiError:
+            self._watch_live = False
+        finally:
+            self._watch_live = False
+            if self.is_attached:
+                self._update_border_title()
 
     def show_row(self, row: int) -> None:
         if 0 <= row < len(self._events):
             self._detail.update(render_event_details(self._events[row]))
         else:
             self._detail.update(self._empty_detail())
+
+    def action_toggle_warnings(self) -> None:
+        self.warnings_only = not self.warnings_only
+        self._update_border_title()
+        self.apply_search(self._search.value.strip().lower())
 
     def action_toggle_detail(self) -> None:
         self._detail_panel.display = not self._detail_panel.display

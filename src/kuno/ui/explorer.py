@@ -19,7 +19,7 @@ from textual.widgets import DataTable, Footer, Input, Static
 from typing_extensions import override
 
 from kuno import commands, models
-from kuno.config import DEFAULT_THEME, effective_hidden_namespaces
+from kuno.config import DEFAULT_THEME, effective_hidden_namespaces, save_config
 from kuno.ext import (
     ActionContext,
     ExtraResourceSpec,
@@ -37,6 +37,7 @@ from kuno.k8s.kubectl import (
     find_kubectl,
     run_exec_session,
 )
+from kuno.k8s.overview import fetch_overview
 from kuno.k8s.resources import (
     DeletePodsResult,
     ListResult,
@@ -44,18 +45,22 @@ from kuno.k8s.resources import (
     delete_pods,
     delete_resource,
     dump_resource_yaml,
+    events_path,
     get_pod_workload,
     get_resource_events,
-    list_namespace_events,
+    get_resource_events_with_version,
+    list_events_with_version,
     list_namespaces,
     list_pods_for_workload,
     list_resources,
     maybe_resource_spec,
+    parse_event_summary,
     parse_row,
     read_resource_raw,
     render_describe_text,
     render_row_details,
     resource_path,
+    resource_spec,
     restart_resource,
     set_cronjob_suspended,
     trigger_cronjob,
@@ -70,6 +75,7 @@ from kuno.ui.modals import (
     PortForwardScreen,
     ShortcutScreen,
 )
+from kuno.ui.overview_screen import OverviewScreen
 from kuno.ui.registry import (
     ALL_NS_NAME_WIDTH,
     Capability,
@@ -101,7 +107,7 @@ POLL_SECONDS = 3.0
 QUIET_STATUSES = frozenset({0, 401, 403, 404})
 NAMESPACE_TTL_SECONDS = 30.0
 FLUSH_SECONDS = 0.12
-ViewerAction: TypeAlias = Literal["logs", "yaml", "describe", "events"]
+ViewerAction: TypeAlias = Literal["logs", "yaml", "describe", "events", "overview"]
 WorkloadKind: TypeAlias = Literal["deployment", "statefulset", "daemonset", "job"]
 
 _AREA_ACTIONS: Mapping[str, Capability] = {
@@ -115,6 +121,7 @@ _AREA_ACTIONS: Mapping[str, Capability] = {
     "trigger_cronjob": "trigger",
     "toggle_suspend_cronjob": "suspend",
     "open_port_forward": "portforward",
+    "toggle_favorite": "toggle_favorite",
 }
 
 
@@ -320,6 +327,7 @@ class ExplorerScreen(KunoScreen[None]):
         Binding("N", "open_view('namespaces')", "Namespaces"),
         Binding("P", "open_view('pods')", show=False),
         Binding("h", "toggle_hidden_namespaces", "Hidden", show=False),
+        Binding("f", "toggle_favorite", "Favorite", show=False),
         Binding("tab", "command_tab", show=False, priority=True),
         Binding("shift+tab", "focus_previous", show=False),
     ]
@@ -401,8 +409,28 @@ class ExplorerScreen(KunoScreen[None]):
         self._info_panel.display = self.info_visible
         self._table.focus()
         self.kuno_app.port_forwards.set_on_change(self._on_port_forwards_change)
+        self._apply_initial_view(startup.initial_view)
         self._update_chrome()
         self.refresh_current_view()
+
+    def _apply_initial_view(self, initial_view: str | None) -> None:
+        """Open the view asked for at startup; an unusable one warns and stays on pods."""
+        if initial_view is None or not initial_view.strip():
+            return
+        try:
+            command = commands.parse_command(
+                initial_view, aliases=self.kuno_app.kuno_config.aliases
+            )
+        except ValueError:
+            self.notify(f"Unknown view: {initial_view}", severity="warning")
+            return
+        match command:
+            case commands.SwitchViewCmd(view=view):
+                self.current_view = view
+            case commands.SimpleCmd(action="overview"):
+                self.call_after_refresh(self.action_open_overview)
+            case _:
+                self.notify(f"Unknown view: {initial_view}", severity="warning")
 
     def on_unmount(self) -> None:
         self._stop_polling()
@@ -551,6 +579,8 @@ class ExplorerScreen(KunoScreen[None]):
             label_selector=label_selector,
             field_selector=field_selector,
             config_file=self.kuno_app.startup_config.kubeconfig,
+            favorite_contexts=self.kuno_app.kuno_config.favorite_contexts,
+            favorite_namespaces=self.kuno_app.kuno_config.favorite_namespaces,
         )
         if view != self.current_view:
             return
@@ -1418,7 +1448,7 @@ class ExplorerScreen(KunoScreen[None]):
             self.app.push_screen(ConfigMapDataScreen(raw_configmap=raw, resource_name=row.name))
 
     async def action_events_selected(self) -> None:
-        """Events of the selected object, or of the whole namespace when it has none."""
+        """Live events of the selected object, or of the whole namespace when it has none."""
         target = self._target()
         if target is None:
             self.notify("Context is not resolved", severity="error")
@@ -1427,34 +1457,85 @@ class ExplorerScreen(KunoScreen[None]):
         client = self.kuno_app.client(context)
         row = self._highlighted_row()
         if row is None or "events" not in self._active_view_spec().capabilities:
-            title = f"namespace/{namespace}"
-            fetch: Callable[[], Awaitable[list[models.EventSummary]]] = partial(
-                list_namespace_events, client, namespace
-            )
-        else:
-            row_ns = self._row_namespace(row, namespace)
-            view, name = self._object_ref(row)
-            title = f"{view_spec(view).singular}/{name}"
-            fetch = partial(get_resource_events, client, view, row_ns, name)
-        screen = EventsScreen(events=[], title=title, loading=True)
+            self._open_namespace_events()
+            return
+        row_ns = self._row_namespace(row, namespace)
+        view, name = self._object_ref(row)
+        kind = resource_spec(view).k8s_kind
+        self._open_events_screen(
+            client=client,
+            title=f"{view_spec(view).singular}/{name}",
+            fetch=partial(get_resource_events_with_version, client, view, row_ns, name),
+            watch_path=events_path(row_ns),
+            watch_params={
+                "fieldSelector": f"involvedObject.name={name},involvedObject.kind={kind}"
+            },
+        )
+
+    def _open_namespace_events(self, *, warnings_only: bool = False) -> None:
+        """Namespace-wide events (cluster-wide in all-namespaces mode)."""
+        target = self._target()
+        if target is None:
+            self.notify("Context is not resolved", severity="error")
+            return
+        context, namespace = target
+        client = self.kuno_app.client(context)
+        watch_ns = None if self._effective_all_namespaces() else namespace
+        scope = "all" if watch_ns is None else f"namespace/{watch_ns}"
+        self._open_events_screen(
+            client=client,
+            title=scope,
+            fetch=partial(list_events_with_version, client, watch_ns),
+            watch_path=events_path(watch_ns),
+            watch_params=None,
+            warnings_only=warnings_only,
+        )
+
+    def _open_events_screen(
+        self,
+        *,
+        client: KubeClient,
+        title: str,
+        fetch: Callable[[], Awaitable[tuple[list[models.EventSummary], str]]],
+        watch_path: str,
+        watch_params: Mapping[str, str] | None,
+        warnings_only: bool = False,
+    ) -> None:
+        """Push a loading events screen, then fill it and follow the watch stream."""
+        screen = EventsScreen(events=[], title=title, loading=True, warnings_only=warnings_only)
         self.app.push_screen(screen)
-        self._load_events_screen(screen, fetch)
+        self._load_events_screen(screen, client, fetch, watch_path, watch_params)
 
     @work(exclusive=True, group="viewer-events")
     async def _load_events_screen(
         self,
         screen: EventsScreen,
-        fetch: Callable[[], Awaitable[list[models.EventSummary]]],
+        client: KubeClient,
+        fetch: Callable[[], Awaitable[tuple[list[models.EventSummary], str]]],
+        watch_path: str,
+        watch_params: Mapping[str, str] | None,
     ) -> None:
         try:
-            events = await fetch()
+            events, resource_version = await fetch()
         except KubeApiError as error:
             if screen.is_attached:
                 screen.notify(str(error), severity="error")
                 screen.set_events([])
             return
-        if screen.is_attached:
-            screen.set_events(events)
+        if not screen.is_attached:
+            return
+        screen.set_events(events)
+        if resource_version == "":
+            return
+        screen.start_watch(
+            partial(
+                client.watch,
+                watch_path,
+                resource_version=resource_version,
+                params=None if watch_params is None else dict(watch_params),
+            ),
+            parse_event_summary,
+        )
 
     async def action_open_logs(self) -> None:
         if not self._allow("logs"):
@@ -1850,6 +1931,38 @@ class ExplorerScreen(KunoScreen[None]):
         self.notify(f"Hidden namespaces {state}")
         self.refresh_current_view()
 
+    def action_toggle_favorite(self) -> None:
+        """Pin or unpin the selected context/namespace in the local config.
+
+        Favorites are a local preference, so this stays available in read-only mode.
+        """
+        row = self._highlighted_row()
+        config = self.kuno_app.kuno_config
+        if isinstance(row, models.ContextRow):
+            config.favorite_contexts = _toggled(config.favorite_contexts, row.name)
+            name = row.name
+            pinned = name in config.favorite_contexts
+        elif isinstance(row, models.NamespaceRow):
+            config.favorite_namespaces = _toggled(config.favorite_namespaces, row.name)
+            name = row.name
+            pinned = name in config.favorite_namespaces
+        else:
+            self.notify(
+                f"Not available in {view_spec(self.current_view).title.lower()}",
+                severity="warning",
+            )
+            return
+        try:
+            save_config(config)
+        except OSError as error:
+            self.notify(f"Could not save favorites: {error}", severity="warning")
+            return
+        cache_key = self._cache_key(self.current_view, self.container_pod_name)
+        if cache_key is not None:
+            self._view_cache.pop(cache_key, None)
+        self.notify(f"Pinned {name}" if pinned else f"Unpinned {name}")
+        self.refresh_current_view()
+
     def action_cycle_sort(self) -> None:
         keys = tuple(self._active_view_spec().sort_keys)
         if not keys:
@@ -1890,7 +2003,9 @@ class ExplorerScreen(KunoScreen[None]):
         self._activate(view, pod_name, pod_namespace=pod_namespace, scope=scope)
 
     def action_show_shortcuts(self) -> None:
-        self.app.push_screen(ShortcutScreen(self.current_view))
+        self.app.push_screen(
+            ShortcutScreen(self.current_view, aliases=self.kuno_app.kuno_config.aliases)
+        )
 
     def action_open_filter_bar(self) -> None:
         self.filter_bar_visible = True
@@ -1999,6 +2114,7 @@ class ExplorerScreen(KunoScreen[None]):
             contexts=self.kuno_app.available_contexts,
             namespaces=self.kuno_app.available_namespaces,
             themes=list(self.app.available_themes),
+            aliases=self.kuno_app.kuno_config.aliases,
         )
         self.command_suggestion_index = 0
         self._render_suggestions()
@@ -2143,7 +2259,7 @@ class ExplorerScreen(KunoScreen[None]):
 
     def execute_command(self, raw: str) -> None:
         try:
-            command = commands.parse_command(raw)
+            command = commands.parse_command(raw, aliases=self.kuno_app.kuno_config.aliases)
         except ValueError as error:
             self.notify(str(error), severity="error")
             return
@@ -2193,7 +2309,7 @@ class ExplorerScreen(KunoScreen[None]):
 
     def _run_simple(self, action: commands.SimpleAction) -> None:
         match action:
-            case "logs" | "yaml" | "describe" | "events":
+            case "logs" | "yaml" | "describe" | "events" | "overview":
                 self._run_viewer(action)
             case "delete" | "restart" | "shell":
                 self._run_row_action(action)
@@ -2218,7 +2334,13 @@ class ExplorerScreen(KunoScreen[None]):
             case "version":
                 self.notify(f"kuno {_version()}")
             case "help":
-                self.app.push_screen(ShortcutScreen(self.current_view, "explorer"))
+                self.app.push_screen(
+                    ShortcutScreen(
+                        self.current_view,
+                        "explorer",
+                        aliases=self.kuno_app.kuno_config.aliases,
+                    )
+                )
             case "quit":
                 self.run_worker(self.app.action_quit(), group="quit", exclusive=True)
 
@@ -2246,6 +2368,44 @@ class ExplorerScreen(KunoScreen[None]):
                 self.run_worker(self.action_describe_selected(), group="viewer", exclusive=True)
             case "events":
                 self.run_worker(self.action_events_selected(), group="viewer", exclusive=True)
+            case "overview":
+                self.action_open_overview()
+
+    def action_open_overview(self) -> None:
+        """Push the read-only cluster health overview for the active scope."""
+        target = self._target()
+        if target is None:
+            self.notify("Context is not resolved", severity="error")
+            return
+        context, namespace = target
+        self.app.push_screen(
+            OverviewScreen(
+                fetch_fn=partial(
+                    fetch_overview,
+                    self.kuno_app.client(context),
+                    context=context,
+                    namespace=namespace,
+                    all_namespaces=self._effective_all_namespaces(),
+                ),
+                on_jump=self._handle_overview_jump,
+            )
+        )
+
+    def _handle_overview_jump(self, target: str) -> None:
+        """Route an overview quick-jump onto the explorer view it names."""
+        if target == "nodes":
+            self._navigate(models.ExplorerView.NODES)
+        elif target == "warnings":
+            self._open_namespace_events(warnings_only=True)
+        else:
+            self._navigate(models.ExplorerView.PODS)
+
+
+def _toggled(names: tuple[str, ...], name: str) -> tuple[str, ...]:
+    """``names`` without ``name`` when it is there, with it appended otherwise."""
+    if name in names:
+        return tuple(item for item in names if item != name)
+    return (*names, name)
 
 
 def _object_name(obj: Mapping[str, object]) -> str | None:

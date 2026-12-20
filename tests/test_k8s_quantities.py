@@ -10,11 +10,15 @@ from kuno.k8s.quantities import (
     format_age,
     format_cpu,
     format_memory,
+    format_percent,
+    format_use_limit,
+    format_use_pct,
     format_use_req,
     parse_cpu_millicores,
     parse_iso_age_seconds,
     parse_memory_bytes,
     parse_since_duration,
+    usage_percent,
 )
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
@@ -144,6 +148,84 @@ def test_format_use_req() -> None:
     assert format_use_req(250, 500, format_cpu) == "250m/500m"
     assert format_use_req(None, 100, format_cpu) == "-/100m"
     assert format_use_req(1024**2, None, format_memory) == "1Mi/-"
+
+
+@pytest.mark.parametrize(
+    ("used", "total", "expected"),
+    [
+        (250, 1000, 25),
+        (0, 1000, 0),
+        (1000, 1000, 100),
+        (1500, 1000, 150),
+        (1, 3, 33),
+        (2, 3, 67),
+        (None, 1000, None),
+        (250, None, None),
+        (None, None, None),
+        (250, 0, None),
+        (250, -1000, None),
+    ],
+)
+def test_usage_percent(used: int | None, total: int | None, expected: int | None) -> None:
+    assert usage_percent(used, total) == expected
+
+
+@pytest.mark.parametrize(
+    ("used", "total", "expected"),
+    [
+        (250, 1000, "25%"),
+        (0, 1000, "0%"),
+        (1500, 1000, "150%"),
+        (None, 1000, "-"),
+        (250, None, "-"),
+        (None, None, "-"),
+        (250, 0, "-"),
+    ],
+)
+def test_format_percent(used: int | None, total: int | None, expected: str) -> None:
+    assert format_percent(used, total) == expected
+
+
+@pytest.mark.parametrize(
+    ("used", "total", "expected"),
+    [
+        (250, 1000, "250m/1 25%"),
+        (0, 1000, "0/1 0%"),
+        (None, None, "-"),
+        (None, 1000, "-/1"),
+        (250, None, "250m/-"),
+        (250, 0, "250m/0"),
+    ],
+)
+def test_format_use_pct(used: int | None, total: int | None, expected: str) -> None:
+    assert format_use_pct(used, total, format_cpu) == expected
+
+
+def test_format_use_pct_accepts_a_memory_formatter() -> None:
+    assert format_use_pct(512 * 1024**2, 1024**3, format_memory) == "512Mi/1Gi 50%"
+
+
+@pytest.mark.parametrize(
+    ("used", "req", "lim", "expected"),
+    [
+        (250, 500, 1000, "250m/1 25%"),
+        (None, 500, 1000, "-/1"),
+        (250, 500, None, "250m/500m"),
+        (None, None, None, "-"),
+        (None, None, 1000, "-/1"),
+        (250, None, 0, "250m/0"),
+        (0, None, 1000, "0/1 0%"),
+    ],
+)
+def test_format_use_limit(
+    used: int | None, req: int | None, lim: int | None, expected: str
+) -> None:
+    assert format_use_limit(used, req, lim, format_cpu) == expected
+
+
+def test_format_use_limit_falls_back_to_the_request_without_a_limit() -> None:
+    assert format_use_limit(250, 500, None, format_cpu) == format_use_req(250, 500, format_cpu)
+    assert format_use_limit(250, 500, 1000, format_cpu) == format_use_pct(250, 1000, format_cpu)
 
 
 @pytest.mark.parametrize(("value", "expected"), _FORMAT_AGE_CASES)

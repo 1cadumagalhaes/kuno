@@ -60,6 +60,7 @@ class StartupConfig:
     all_namespaces: bool = False
     read_only: bool = False
     kubeconfig: str | None = None
+    initial_view: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +130,7 @@ class ContextRow:
     user: str
     namespace: str
     current: bool
+    favorite: bool = False
     kind: Literal["context"] = "context"
 
 
@@ -139,6 +141,7 @@ class NamespaceRow:
     age_seconds: int | None
     current: bool
     hidden: bool = False
+    favorite: bool = False
     kind: Literal["namespace"] = "namespace"
 
 
@@ -526,6 +529,29 @@ class EventSummary:
     object_kind: str
     object_name: str
     count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterOverview:
+    context: str
+    namespace: str
+    all_namespaces: bool
+    nodes_total: int | None
+    nodes_ready: int
+    nodes_not_ready: int
+    cpu_use_m: int | None
+    cpu_cap_m: int | None
+    mem_use_b: int | None
+    mem_cap_b: int | None
+    pods_total: int
+    pods_running: int
+    pods_pending: int
+    pods_failed: int
+    pods_succeeded: int
+    pods_other: int
+    warnings_total: int
+    recent_warnings: tuple[EventSummary, ...]
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -99,6 +99,36 @@ def format_use_req(use: int | None, req: int | None, fmt: Callable[[int | None],
     return "-" if use is None and req is None else f"{fmt(use)}/{fmt(req)}"
 
 
+def usage_percent(used: int | None, total: int | None) -> int | None:
+    """Usage as a whole percentage of ``total``, or ``None`` when it is unknown."""
+    if used is None or total is None or total <= 0:
+        return None
+    return round(used * 100 / total)
+
+
+def format_percent(used: int | None, total: int | None) -> str:
+    """Render usage as ``42%``, or ``-`` when the percentage is unknown."""
+    pct = usage_percent(used, total)
+    return "-" if pct is None else f"{pct}%"
+
+
+def format_use_pct(used: int | None, total: int | None, fmt: Callable[[int | None], str]) -> str:
+    """Render ``usage/total percent%``, degrading to the ratio when the total is unusable."""
+    if used is None and total is None:
+        return "-"
+    pct = usage_percent(used, total)
+    return f"{fmt(used)}/{fmt(total)} {pct}%" if pct is not None else f"{fmt(used)}/{fmt(total)}"
+
+
+def format_use_limit(
+    used: int | None, req: int | None, lim: int | None, fmt: Callable[[int | None], str]
+) -> str:
+    """Render usage against the limit when one exists, else against the request."""
+    if lim is not None:
+        return format_use_pct(used, lim, fmt)
+    return format_use_req(used, req, fmt)
+
+
 def format_age(age_seconds: int | None) -> str:
     """Render a coarse kubectl-style age (``12s``, ``5m``, ``3h``, ``41d``)."""
     if age_seconds is None:

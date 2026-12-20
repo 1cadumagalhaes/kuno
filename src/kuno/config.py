@@ -31,6 +31,9 @@ class KunoConfig:
     hidden_namespaces_by_context: dict[str, tuple[str, ...]] = field(default_factory=dict)
     read_only: bool = False
     read_only_by_context: dict[str, bool] = field(default_factory=dict)
+    aliases: dict[str, str] = field(default_factory=dict)
+    favorite_contexts: tuple[str, ...] = ()
+    favorite_namespaces: tuple[str, ...] = ()
 
 
 def effective_hidden_namespaces(config: KunoConfig, context: str | None) -> tuple[str, ...]:
@@ -60,6 +63,7 @@ def load_config(path: Path | None = None) -> KunoConfig:
     ui, logs = _dict(data.get("ui")), _dict(data.get("logs"))
     defaults, namespaces = _dict(data.get("defaults")), _dict(data.get("namespaces"))
     safety, contexts = _dict(data.get("safety")), _dict(data.get("contexts"))
+    favorites = _dict(data.get("favorites"))
     return KunoConfig(
         path=config_path,
         theme=_text(ui.get("theme")) or DEFAULT_THEME,
@@ -73,6 +77,9 @@ def load_config(path: Path | None = None) -> KunoConfig:
         hidden_namespaces_by_context=_hidden_overrides(namespaces),
         read_only=safety.get("read_only") is True,
         read_only_by_context=_read_only_overrides(contexts),
+        aliases=_aliases(data.get("aliases")),
+        favorite_contexts=_unique_strings(favorites.get("contexts")),
+        favorite_namespaces=_unique_strings(favorites.get("namespaces")),
     )
 
 
@@ -108,6 +115,7 @@ def merge_startup_config(config: KunoConfig, cli_config: StartupConfig) -> Start
         all_namespaces=cli_config.all_namespaces,
         read_only=cli_config.read_only,
         kubeconfig=_text(cli_config.kubeconfig),
+        initial_view=_text(cli_config.initial_view),
     )
 
 
@@ -137,6 +145,19 @@ def _format_config(config: KunoConfig) -> str:
     for context, read_only in config.read_only_by_context.items():
         table = f"[contexts.{_toml_string(context)}]"
         lines.extend(["", table, f"read_only = {str(read_only).lower()}"])
+    if config.aliases:
+        lines.append("")
+        lines.append("[aliases]")
+        lines.extend(
+            f"{_toml_string(alias)} = {_toml_string(target)}"
+            for alias, target in sorted(config.aliases.items())
+        )
+    if config.favorite_contexts or config.favorite_namespaces:
+        lines.extend(["", "[favorites]"])
+        if config.favorite_contexts:
+            lines.append(f"contexts = {_toml_array(config.favorite_contexts)}")
+        if config.favorite_namespaces:
+            lines.append(f"namespaces = {_toml_array(config.favorite_namespaces)}")
     lines.append("")
     return "\n".join(lines)
 
@@ -172,6 +193,29 @@ def _strings(value: object) -> tuple[str, ...]:
     if not isinstance(value, list):
         return ()
     return tuple(item for item in value if isinstance(item, str))
+
+
+def _unique_strings(value: object) -> tuple[str, ...]:
+    """Non-blank string list items, stripped and deduplicated in first-seen order."""
+    if not isinstance(value, list):
+        return ()
+    unique: dict[str, None] = {}
+    for item in value:
+        stripped = item.strip() if isinstance(item, str) else ""
+        if stripped:
+            unique[stripped] = None
+    return tuple(unique)
+
+
+def _aliases(value: object) -> dict[str, str]:
+    """A command alias table: bare lowercase keys mapped to bare non-empty targets."""
+    aliases: dict[str, str] = {}
+    for key, target in _dict(value).items():
+        alias = key.strip().lower()
+        expanded = target.strip() if isinstance(target, str) else ""
+        if alias and expanded and not any(char.isspace() for char in alias):
+            aliases[alias] = expanded
+    return aliases
 
 
 def _hidden_overrides(namespaces: dict[str, object]) -> dict[str, tuple[str, ...]]:

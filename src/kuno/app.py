@@ -39,6 +39,7 @@ from kuno.ui.modals import (
     ShortcutScreen,
     SplashScreen,
 )
+from kuno.ui.overview_screen import OverviewScreen
 from kuno.ui.viewer import DescribeScreen, EventsScreen, ManifestScreen
 
 if TYPE_CHECKING:
@@ -62,6 +63,7 @@ __all__ = [
     "KunoApp",
     "LogsScreen",
     "ManifestScreen",
+    "OverviewScreen",
     "PortForwardScreen",
     "ShortcutScreen",
     "SplashScreen",
@@ -133,6 +135,7 @@ class KunoApp(App[None]):
                 all_namespaces=self.startup_config.all_namespaces,
                 read_only=self.startup_config.read_only,
                 kubeconfig=kubeconfig,
+                initial_view=self.startup_config.initial_view,
             )
         except UnknownContextError as error:
             self.notify(str(error), severity="error", timeout=10)

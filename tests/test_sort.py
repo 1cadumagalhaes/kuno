@@ -51,7 +51,7 @@ NAMESPACES = "/api/v1/namespaces"
 
 #: The sortable columns of every view, in cycle order, as the UI documents them.
 SORT_KEYS: Mapping[ExplorerView, tuple[str, ...]] = {
-    ExplorerView.PODS: ("name", "status", "restarts", "age"),
+    ExplorerView.PODS: ("name", "status", "restarts", "age", "cpu", "memory"),
     ExplorerView.CONTAINERS: ("name", "restarts"),
     ExplorerView.CONTEXTS: ("name", "cluster"),
     ExplorerView.NAMESPACES: ("name", "age"),
@@ -103,6 +103,11 @@ POD_ORDERS: Mapping[_SortState, tuple[str, ...]] = {
     ("restarts", True): ("echo-0", "delta-0", "charlie-0", "alpha-0", "bravo-0"),
     ("age", False): ("alpha-0", "echo-0", "bravo-0", "charlie-0", "delta-0"),
     ("age", True): ("delta-0", "charlie-0", "bravo-0", "echo-0", "alpha-0"),
+    # No pod here has a CPU/memory limit, so both metric sorts keep the listing order.
+    ("cpu", False): ("echo-0", "charlie-0", "alpha-0", "delta-0", "bravo-0"),
+    ("cpu", True): ("echo-0", "charlie-0", "alpha-0", "delta-0", "bravo-0"),
+    ("memory", False): ("echo-0", "charlie-0", "alpha-0", "delta-0", "bravo-0"),
+    ("memory", True): ("echo-0", "charlie-0", "alpha-0", "delta-0", "bravo-0"),
 }
 
 _POD_CYCLE: tuple[_SortState, ...] = (
@@ -114,6 +119,10 @@ _POD_CYCLE: tuple[_SortState, ...] = (
     ("restarts", True),
     ("age", False),
     ("age", True),
+    ("cpu", False),
+    ("cpu", True),
+    ("memory", False),
+    ("memory", True),
     (None, False),
 )
 

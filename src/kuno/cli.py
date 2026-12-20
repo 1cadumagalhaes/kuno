@@ -70,6 +70,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the kubeconfig file to use",
     )
     parser.add_argument(
+        "--view",
+        dest="views",
+        action="append",
+        metavar="VIEW",
+        help="Initial view to open (e.g. pods, deploy, nodes, overview)",
+    )
+    parser.add_argument(
         "-d",
         "--debug",
         action="store_true",
@@ -84,6 +91,7 @@ def parse_args(argv: Sequence[str] | None = None) -> tuple[StartupConfig, bool]:
     context = _unique_value(parser, _option(parsed, "contexts"), "context")
     namespace = _unique_value(parser, _option(parsed, "namespaces"), "namespace")
     kubeconfig = _unique_value(parser, _option(parsed, "kubeconfigs"), "kubeconfig")
+    initial_view = _unique_value(parser, _option(parsed, "views"), "view")
     all_namespaces = _option(parsed, "all_namespaces") is True
     read_only = _option(parsed, "read_only") is True
     debug = _option(parsed, "debug")
@@ -94,6 +102,7 @@ def parse_args(argv: Sequence[str] | None = None) -> tuple[StartupConfig, bool]:
             all_namespaces=all_namespaces,
             read_only=read_only,
             kubeconfig=kubeconfig,
+            initial_view=initial_view,
         ),
         debug is True,
     )

@@ -16,6 +16,7 @@ from kuno.commands import (
     SwitchContextCmd,
     SwitchNamespaceCmd,
     SwitchViewCmd,
+    active_command_descriptions,
     parse_command,
     suggest_commands,
 )
@@ -80,6 +81,7 @@ def _suggest(raw: str) -> list[str]:
         (":netpol", SwitchViewCmd(ExplorerView.NETPOL)),
         (":nodes", SwitchViewCmd(ExplorerView.NODES)),
         (":pdb", SwitchViewCmd(ExplorerView.PDB)),
+        (":overview", SimpleCmd("overview")),
         (":pv", SwitchViewCmd(ExplorerView.PV)),
         (":replicasets", SwitchViewCmd(ExplorerView.REPLICASETS)),
         (":rolebindings", SwitchViewCmd(ExplorerView.ROLEBINDINGS)),
@@ -144,6 +146,7 @@ def test_parse_command_builds_every_command_variant(raw: str, expected: Command)
         (":portforwards", SwitchViewCmd(ExplorerView.PORTFORWARDS)),
         (":exec", SimpleCmd("shell")),
         (":shell", SimpleCmd("shell")),
+        (":pulse", SimpleCmd("overview")),
     ],
 )
 def test_parse_command_resolves_aliases(raw: str, expected: Command) -> None:
@@ -190,6 +193,8 @@ def test_parse_command_strips_the_argument(raw: str, expected: Command) -> None:
         (":quit extra", "Command 'quit' does not take arguments"),
         (":pf extra", "Command 'pf' does not take arguments"),
         (":shell extra", "Command 'shell' does not take arguments"),
+        (":overview extra", "Command 'overview' does not take arguments"),
+        (":pulse extra", "Command 'pulse' does not take arguments"),
         (":ctx", "Command 'ctx' requires an argument"),
         (":ctx   ", "Command 'ctx' requires an argument"),
     ],
@@ -203,7 +208,7 @@ def test_command_names_are_unique_and_sorted() -> None:
     alias_count = sum(len(spec.aliases) for spec in COMMAND_SPECS)
 
     assert len(COMMAND_NAMES) == len(COMMAND_SPECS) + alias_count
-    assert len(COMMAND_NAMES) == 91
+    assert len(COMMAND_NAMES) == 93
     assert list(COMMAND_NAMES) == sorted(COMMAND_NAMES)
     assert len(set(COMMAND_NAMES)) == len(COMMAND_NAMES)
 
@@ -222,6 +227,7 @@ def test_command_descriptions_hang_off_the_canonical_specs() -> None:
     described = dict(COMMAND_DESCRIPTIONS)
 
     assert described[":pods"] == "List pods"
+    assert described[":overview"] == "Show cluster and namespace health overview"
     assert described[":portforwards"] == "List active port-forwards"
     assert described[":shell"] == "Open an interactive shell in the selected pod"
     assert described[":ctx <context>"] == "Switch to the given context"
@@ -250,6 +256,8 @@ def test_suggest_commands_keeps_a_typed_colon() -> None:
         ("cr", ["crb", "crd", "crds", "cronjob", "cronjobs"]),
         ("de", ["del", "delete", "deploy", "deployments", "describe"]),
         ("in", ["info", "ing", "ingress", "ingresses"]),
+        ("ov", ["overview"]),
+        ("pu", ["pulse"]),
         ("sv", ["svc"]),
         ("st", ["statefulsets", "storageclass", "storageclasses", "sts"]),
         (
@@ -324,3 +332,131 @@ def test_suggest_commands_returns_nothing_for_arguments_of_argumentless_commands
     raw: str,
 ) -> None:
     assert _suggest(raw) == []
+
+
+_USER_ALIASES = {"gp": "pods", "pulse2": "overview", "pp": "ns payments"}
+
+
+def _suggest_with_aliases(raw: str) -> list[str]:
+    return suggest_commands(
+        raw,
+        contexts=_CONTEXTS,
+        namespaces=_NAMESPACES,
+        themes=_THEMES,
+        aliases=_USER_ALIASES,
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (":gp", SwitchViewCmd(ExplorerView.PODS)),
+        (":GP", SwitchViewCmd(ExplorerView.PODS)),
+        (":pulse2", SimpleCmd("overview")),
+        (":pp", SwitchNamespaceCmd(namespace="payments")),
+        (":pp billing", SwitchNamespaceCmd(namespace="payments billing")),
+    ],
+)
+def test_parse_command_expands_user_aliases(raw: str, expected: Command) -> None:
+    assert parse_command(raw, aliases=_USER_ALIASES) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "aliases", "expected"),
+    [
+        (":p", {"p": ":pods"}, SwitchViewCmd(ExplorerView.PODS)),
+        (":p", {" P ": " pods "}, SwitchViewCmd(ExplorerView.PODS)),
+        (":c prod", {"c": "ctx"}, SwitchContextCmd(context="prod")),
+        (":a", {"a": "b", "b": "pods"}, SwitchViewCmd(ExplorerView.PODS)),
+    ],
+)
+def test_parse_command_normalizes_user_aliases(
+    raw: str, aliases: dict[str, str], expected: Command
+) -> None:
+    assert parse_command(raw, aliases=aliases) == expected
+
+
+@pytest.mark.parametrize(
+    "aliases",
+    [
+        {},
+        {"p q": "pods"},
+        {" ": "pods"},
+        {"p": "   "},
+        {"p": "\t"},
+    ],
+)
+def test_parse_command_ignores_unusable_aliases(aliases: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="Unknown command: p"):
+        parse_command(":p", aliases=aliases)
+
+
+def test_parse_command_ignores_aliases_keyed_with_a_leading_colon() -> None:
+    with pytest.raises(ValueError, match="Unknown command: p"):
+        parse_command(":p", aliases={":p": "pods"})
+
+
+@pytest.mark.parametrize(
+    ("aliases", "match"),
+    [
+        ({"a": "a"}, "Alias loop: a"),
+        ({"a": "b", "b": "a"}, "Alias loop: a"),
+        ({"x": ":", "a": "x"}, "Empty command"),
+    ],
+)
+def test_parse_command_rejects_alias_loops(aliases: dict[str, str], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        parse_command(":a", aliases=aliases)
+
+
+def test_parse_command_without_aliases_is_unchanged() -> None:
+    for aliases in (None, {}):
+        with pytest.raises(ValueError, match="Unknown command: gp"):
+            parse_command(":gp", aliases=aliases)
+
+
+def test_parse_command_expands_an_alias_to_an_unknown_command() -> None:
+    with pytest.raises(ValueError, match="Unknown command: nope"):
+        parse_command(":p", aliases={"p": "nope"})
+
+
+def test_suggest_commands_includes_user_alias_names() -> None:
+    suggestions = _suggest_with_aliases("")
+
+    assert suggestions == sorted({*COMMAND_NAMES, *_USER_ALIASES})
+    assert _suggest_with_aliases(":gp") == [":gp"]
+    assert _suggest_with_aliases("pu") == ["pulse", "pulse2"]
+
+
+def test_suggest_commands_dedupes_aliases_that_shadow_command_names() -> None:
+    shadowed = suggest_commands(
+        ":po",
+        contexts=_CONTEXTS,
+        namespaces=_NAMESPACES,
+        themes=_THEMES,
+        aliases={"pods": "deploy"},
+    )
+
+    assert shadowed == [":poddisruptionbudgets", ":pods", ":portforward", ":portforwards"]
+
+
+def test_suggest_commands_keeps_suggestions_unchanged_without_aliases() -> None:
+    assert _suggest_with_aliases("zz") == _suggest("zz") == []
+    assert _suggest_with_aliases("pv") == _suggest("pv") == ["pv", "pvc"]
+
+
+def test_active_command_descriptions_is_unchanged_without_aliases() -> None:
+    assert active_command_descriptions() == COMMAND_DESCRIPTIONS
+    assert active_command_descriptions(aliases=None) == COMMAND_DESCRIPTIONS
+    assert active_command_descriptions(aliases={}) == COMMAND_DESCRIPTIONS
+
+
+def test_active_command_descriptions_appends_sorted_aliases() -> None:
+    described = active_command_descriptions(aliases=_USER_ALIASES)
+
+    assert described[: len(COMMAND_DESCRIPTIONS)] == COMMAND_DESCRIPTIONS
+    assert described[len(COMMAND_DESCRIPTIONS) :] == (
+        (":gp", "Alias for :pods"),
+        (":pp", "Alias for :ns payments"),
+        (":pulse2", "Alias for :overview"),
+    )

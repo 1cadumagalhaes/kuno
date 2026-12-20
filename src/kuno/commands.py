@@ -9,7 +9,7 @@ from kuno.ext import get_registry
 from kuno.models import ExplorerView, ViewId
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from kuno.models import ClearPodStatus
 
@@ -32,6 +32,7 @@ SimpleAction: TypeAlias = Literal[
     "trigger",
     "suspend",
     "quit",
+    "overview",
 ]
 
 
@@ -245,6 +246,12 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec("ns", "Switch to the given namespace", _namespace, "namespace", ("namespace",)),
     CommandSpec(
+        "overview",
+        "Show cluster and namespace health overview",
+        _fixed(SimpleCmd("overview")),
+        aliases=("pulse",),
+    ),
+    CommandSpec(
         "pdb",
         "List pod disruption budgets",
         _fixed(SwitchViewCmd(ExplorerView.PDB)),
@@ -393,15 +400,62 @@ def active_command_names() -> tuple[str, ...]:
     return tuple(sorted(specs))
 
 
-def active_command_descriptions() -> tuple[tuple[str, str], ...]:
+def active_command_descriptions(
+    *, aliases: Mapping[str, str] | None = None
+) -> tuple[tuple[str, str], ...]:
     """Return display descriptions for core and registered extra commands."""
     specs = active_command_specs()
-    if specs is COMMAND_SPECS:
-        return COMMAND_DESCRIPTIONS
-    return tuple((f":{spec.name}{_LABELS[spec.argument]}", spec.description) for spec in specs)
+    described = (
+        COMMAND_DESCRIPTIONS
+        if specs is COMMAND_SPECS
+        else tuple((f":{spec.name}{_LABELS[spec.argument]}", spec.description) for spec in specs)
+    )
+    alias_map = _normalize_aliases(aliases)
+    if not alias_map:
+        return described
+    extra = tuple(
+        (f":{alias}", f"Alias for :{target.lstrip(':').strip()}")
+        for alias, target in sorted(alias_map.items())
+    )
+    return (*described, *extra)
 
 
-def parse_command(raw: str) -> Command:
+def _normalize_aliases(aliases: Mapping[str, str] | None) -> dict[str, str]:
+    """Bare lowercase alias keys mapped to stripped targets, dropping unusable pairs."""
+    normalized: dict[str, str] = {}
+    for key, target in (aliases or {}).items():
+        alias = key.strip().lower()
+        expanded = target.strip()
+        if alias and expanded and not any(char.isspace() for char in alias):
+            normalized[alias] = expanded
+    return normalized
+
+
+def _command_names(alias_map: Mapping[str, str]) -> tuple[str, ...]:
+    """Command names plus user aliases, deduplicated and sorted."""
+    names = active_command_names()
+    if not alias_map:
+        return names
+    return tuple(sorted({*names, *alias_map}))
+
+
+def _expand_alias(token: str, argument: str, alias_map: Mapping[str, str]) -> tuple[str, str]:
+    """Follow user aliases until the token names a real command."""
+    seen: set[str] = set()
+    while token in alias_map:
+        if token in seen:
+            raise ValueError(f"Alias loop: {token}")
+        seen.add(token)
+        expanded = f"{alias_map[token].lstrip(':').strip()} {argument}".strip()
+        if not expanded:
+            raise ValueError("Empty command")
+        parts = expanded.split(maxsplit=1)
+        token = parts[0].lower()
+        argument = parts[1].strip() if len(parts) > 1 else ""
+    return token, argument
+
+
+def parse_command(raw: str, *, aliases: Mapping[str, str] | None = None) -> Command:
     """Parse a command line such as ``:pods`` or ``:ctx prod`` into a typed command."""
     text = raw.strip().removeprefix(":").strip()
     if not text:
@@ -409,6 +463,9 @@ def parse_command(raw: str) -> Command:
     parts = text.split(maxsplit=1)
     token = parts[0].lower()
     argument = parts[1].strip() if len(parts) > 1 else ""
+    alias_map = _normalize_aliases(aliases)
+    if alias_map:
+        token, argument = _expand_alias(token, argument, alias_map)
     spec = _active_specs_by_name().get(token)
     if spec is None:
         raise ValueError(f"Unknown command: {token}")
@@ -425,6 +482,7 @@ def suggest_commands(
     contexts: Sequence[str],
     namespaces: Sequence[str],
     themes: Sequence[str],
+    aliases: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Return completions for ``raw``, keeping a leading ``:`` the user already typed."""
     leading = raw.lstrip()
@@ -432,7 +490,7 @@ def suggest_commands(
     body = (leading[1:] if prefix else leading).lstrip().replace("\t", " ")
     token, separator, rest = body.partition(" ")
     token = token.lower()
-    names = active_command_names()
+    names = _command_names(_normalize_aliases(aliases))
     if token == "":
         return [f"{prefix}{name}" for name in names]
     if separator == "":
