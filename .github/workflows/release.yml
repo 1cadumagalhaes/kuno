@@ -4,36 +4,263 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Where to publish the built distributions
+        type: choice
+        options:
+          - dry-run
+          - testpypi
+        default: dry-run
 
 jobs:
-  release:
+  verify-and-build:
     runs-on: ubuntu-latest
-    environment: release
     permissions:
-      contents: write
-      id-token: write
-
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          python-version: "3.11"
 
-      - run: uv sync
+      - name: Sync workspace with every extra
+        run: uv sync --all-extras
 
-      - run: uv run python scripts/changelog.py check "$GITHUB_REF_NAME"
-      - run: uv run ruff format --check .
-      - run: uv run ruff check .
-      - run: uv run pytest
+      - name: Check versions, CHANGELOG and site
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            uv run python scripts/changelog.py check "$GITHUB_REF_NAME"
+            uv run python scripts/workspace_release.py check "$GITHUB_REF_NAME"
+          else
+            uv run python scripts/changelog.py check
+            uv run python scripts/workspace_release.py check
+          fi
+          uv run python scripts/build_changelog_page.py --check
 
-      - run: uv build
+      - name: Lint, format and type-check
+        run: |
+          uv run ruff format --check .
+          uv run ruff check .
+          uv run ty check --error-on-warning
 
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Test (excluding real-terminal suites)
+        run: KUNO_REQUIRE_EXTRAS=1 uv run pytest -m "not terminal"
+
+      - name: Install terminal-use
+        run: |
+          uv run python scripts/install_tu.py --dest "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Test (real terminal)
+        run: KUNO_REQUIRE_TU=1 KUNO_REQUIRE_EXTRAS=1 uv run pytest -m terminal -v
+
+      - name: Build every workspace distribution
+        run: uv run python scripts/workspace_release.py build --out-dir dist
+
+      - name: Smoke-test the built distributions
+        run: uv run python scripts/workspace_release.py smoke --dist-dir dist/all
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workspace-dists
+          path: dist/
+          retention-days: 7
+
+  publish-pypi:
+    needs: verify-and-build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: workspace-dists
+          path: dist/
+
+      - name: Publish kuno-argo-rollouts
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-argo-rollouts
+          skip-existing: true
+
+      - name: Publish kuno-argo-workflows
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-argo-workflows
+          skip-existing: true
+
+      - name: Publish kuno-argocd
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-argocd
+          skip-existing: true
+
+      - name: Publish kuno-cert-manager
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-cert-manager
+          skip-existing: true
+
+      - name: Publish kuno-external-secrets
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-external-secrets
+          skip-existing: true
+
+      - name: Publish kuno-gateway-api
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-gateway-api
+          skip-existing: true
+
+      - name: Publish kuno-helm
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-helm
+          skip-existing: true
+
+      - name: Publish kuno-keda
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-keda
+          skip-existing: true
+
+      - name: Publish kuno-prometheus
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-prometheus
+          skip-existing: true
+
+      - name: Publish kuno-traefik
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno-traefik
+          skip-existing: true
+
+      - name: Publish kuno
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/kuno
+          skip-existing: true
+
+  publish-testpypi:
+    needs: verify-and-build
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: workspace-dists
+          path: dist/
+
+      - name: Publish kuno-argo-rollouts
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-argo-rollouts
+          skip-existing: true
+
+      - name: Publish kuno-argo-workflows
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-argo-workflows
+          skip-existing: true
+
+      - name: Publish kuno-argocd
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-argocd
+          skip-existing: true
+
+      - name: Publish kuno-cert-manager
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-cert-manager
+          skip-existing: true
+
+      - name: Publish kuno-external-secrets
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-external-secrets
+          skip-existing: true
+
+      - name: Publish kuno-gateway-api
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-gateway-api
+          skip-existing: true
+
+      - name: Publish kuno-helm
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-helm
+          skip-existing: true
+
+      - name: Publish kuno-keda
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-keda
+          skip-existing: true
+
+      - name: Publish kuno-prometheus
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-prometheus
+          skip-existing: true
+
+      - name: Publish kuno-traefik
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno-traefik
+          skip-existing: true
+
+      - name: Publish kuno
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kuno
+          skip-existing: true
+
+  github-release:
+    needs: publish-pypi
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: workspace-dists
+          path: dist/
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          uv run python scripts/changelog.py notes "$GITHUB_REF_NAME" > release-notes.md
-          gh release create "$GITHUB_REF_NAME" --title "kuno $GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag
+          uv run --no-project --python 3.11 python scripts/changelog.py notes "$GITHUB_REF_NAME" > release-notes.md
+          gh release create "$GITHUB_REF_NAME" dist/all/* --title "kuno $GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag
