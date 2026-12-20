@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 from tests.fakes import SAMPLE_KUBECONFIG_YAML
 
+from kuno.ext import reset_registry
 from kuno.k8s import kubeconfig
 
 if TYPE_CHECKING:
@@ -27,3 +28,13 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
         yield kubeconfig_path
     finally:
         kubeconfig._KUBECONFIG_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
+def isolated_extra_registry() -> Iterator[None]:
+    """Keep the global extra registry empty and skip entry-point discovery per test."""
+    reset_registry(disable_discovery=True)
+    try:
+        yield
+    finally:
+        reset_registry(disable_discovery=True)

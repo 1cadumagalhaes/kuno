@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, TypeAlias, TypeVar
 
 from kuno import models
+from kuno.ext import get_registry
 from kuno.k8s.quantities import format_age as _age
 from kuno.k8s.quantities import format_cpu as _cpu
 from kuno.k8s.quantities import format_memory as _mem
@@ -56,7 +57,7 @@ _ACCEPTED_RANK: Mapping[str, int] = {"Running": 0, "Pending": 1}
 class ViewSpec:
     """Everything the explorer needs to render and act on one view."""
 
-    view: models.ExplorerView
+    view: models.ViewId
     title: str
     info_title: str
     singular: str
@@ -146,14 +147,17 @@ def _default_key(row: models.ResourceRow) -> str:
 _NO_CAPS: Caps = frozenset()
 _PODS_CAP: Caps = frozenset({"delete", "logs", "describe", "yaml", "events"})
 _CONTAINERS_CAP: Caps = frozenset({"logs", "describe"})
+_CRDS_CAP: Caps = frozenset({"describe", "yaml"})
 _NAMESPACES_CAP: Caps = frozenset({"toggle_hidden"})
 _READ_CAPS: Caps = frozenset({"delete", "describe", "yaml", "events"})
 _WORKLOAD_CAP: Caps = frozenset({"delete", "restart", "logs", "describe", "yaml", "events"})
 _TITLES: Mapping[models.ExplorerView, str] = {
+    models.ExplorerView.CRDS: "CRDs",
     models.ExplorerView.STATEFULSETS: "StatefulSets",
     models.ExplorerView.PVC: "PVC",
 }
 _INFO_TITLES: Mapping[models.ExplorerView, str] = {
+    models.ExplorerView.CRDS: "CRD Info",
     models.ExplorerView.PVC: "PVC Info",
     models.ExplorerView.STATEFULSETS: "StatefulSet Info",
 }
@@ -225,6 +229,13 @@ _SECRET_COLUMNS: tuple[ColumnSpec[models.SecretRow], ...] = (
     ("Immutable", "immutable", lambda r: "yes" if r.immutable else "no", None),
     ("Age", "age", lambda r: _age(r.age_seconds), lambda r: _secs(r.age_seconds)),
 )
+_CRD_COLUMNS: tuple[ColumnSpec[models.CrdRow], ...] = (
+    ("Group", "group", lambda r: _cut(r.group, SHORT_LIMIT), lambda r: r.group),
+    ("Version", "version", lambda r: r.version, None),
+    ("Kind", "crd_kind", lambda r: r.crd_kind, None),
+    ("Scope", "scope", lambda r: r.scope, None),
+    ("Age", "age", lambda r: _age(r.age_seconds), lambda r: _secs(r.age_seconds)),
+)
 
 
 def _build(
@@ -264,6 +275,7 @@ VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
         key_fn=_container_key,
     ),
     View.CONTEXTS: _build(View.CONTEXTS, _NO_CAPS, models.ContextRow, _CONTEXT_COLUMNS),
+    View.CRDS: _build(View.CRDS, _CRDS_CAP, models.CrdRow, _CRD_COLUMNS),
     View.NAMESPACES: _build(
         View.NAMESPACES,
         _NAMESPACES_CAP,
@@ -281,3 +293,49 @@ VIEW_SPECS: Mapping[models.ExplorerView, ViewSpec] = {
     View.PVC: _build(View.PVC, _READ_CAPS, models.PvcRow, _PVC_COLUMNS),
     View.SECRETS: _build(View.SECRETS, _READ_CAPS, models.SecretRow, _SECRET_COLUMNS),
 }
+
+
+def _custom_name(row: models.ResourceRow) -> CellSpec:
+    custom = _as(row, models.CustomRow)
+    return _tint(_cut(custom.name), custom.name_style)
+
+
+def _custom_cell(key: str) -> CellOf:
+    def render(row: models.ResourceRow) -> CellSpec:
+        custom = _as(row, models.CustomRow)
+        return custom.cells.get(key, "-")
+
+    return render
+
+
+def _custom_sort(key: str) -> SortKey:
+    def sort_key(row: models.ResourceRow) -> int | str:
+        custom = _as(row, models.CustomRow)
+        return custom.sort_values.get(key, 0 if key == "age" else "")
+
+    return sort_key
+
+
+def view_spec(view: models.ViewId) -> ViewSpec:
+    """Return the :class:`ViewSpec` for a built-in, extra, or dynamic CRD view."""
+    if isinstance(view, models.ExplorerView):
+        return VIEW_SPECS[view]
+    extra = get_registry().get_view(view)
+    if extra is None:
+        raise KeyError(f"Unknown view: {view}")
+    sorts: dict[str, SortKey] = {"name": lambda row: row.name.lower()}
+    sorts.update({col.key: _custom_sort(col.key) for col in extra.columns if col.sortable})
+    columns = tuple(
+        ColumnDef(col.title, None, col.key, _custom_cell(col.key)) for col in extra.columns
+    )
+    return ViewSpec(
+        view=extra.view_id,
+        title=extra.title,
+        info_title=f"{extra.singular.title()} Info",
+        singular=extra.singular,
+        columns=columns,
+        name_cell=_custom_name,
+        key_fn=_default_key,
+        sort_keys=sorts,
+        capabilities=extra.capabilities,
+    )

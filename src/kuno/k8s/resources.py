@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Generic, Protocol, TypeAlias, TypeVar, cast
 
 import yaml
 
+from kuno.ext import ResourceApiSpec, get_registry, preferred_crd_version
 from kuno.k8s.client import KubeApiError
 from kuno.k8s.kubeconfig import load_context_summaries
 from kuno.k8s.quantities import (
@@ -31,6 +32,8 @@ from kuno.k8s.quantities import (
 )
 from kuno.models import (
     ContainerRow,
+    CrdRow,
+    CustomRow,
     DeploymentRow,
     EventSummary,
     ExplorerView,
@@ -41,6 +44,7 @@ from kuno.models import (
     SecretRow,
     ServiceRow,
     StatefulSetRow,
+    ViewId,
 )
 
 if TYPE_CHECKING:
@@ -100,19 +104,6 @@ class KubeTransport(Protocol):
     ) -> AsyncIterator[WatchEvent]: ...
 
 
-@dataclass(frozen=True, slots=True)
-class ResourceApiSpec:
-    """How one explorer view maps onto the Kubernetes API."""
-
-    api_prefix: str
-    plural: str
-    k8s_kind: str
-    namespaced: bool = True
-    watchable: bool = True
-    deletable: bool = True
-    restartable: bool = False
-
-
 RESOURCE_SPECS: Mapping[ExplorerView, ResourceApiSpec] = {
     ExplorerView.PODS: ResourceApiSpec(CORE_API, "pods", "Pod"),
     ExplorerView.CONTAINERS: ResourceApiSpec(
@@ -130,14 +121,33 @@ RESOURCE_SPECS: Mapping[ExplorerView, ResourceApiSpec] = {
     ExplorerView.NAMESPACES: ResourceApiSpec(
         CORE_API, "namespaces", "Namespace", namespaced=False, deletable=False
     ),
+    ExplorerView.CRDS: ResourceApiSpec(
+        "/apis/apiextensions.k8s.io/v1",
+        "customresourcedefinitions",
+        "CustomResourceDefinition",
+        namespaced=False,
+        deletable=False,
+    ),
 }
 
 
-def resource_spec(view: ExplorerView) -> ResourceApiSpec:
+def _view_label(view: ViewId) -> str:
+    return view.value if isinstance(view, ExplorerView) else view
+
+
+def maybe_resource_spec(view: ViewId) -> ResourceApiSpec | None:
+    """Return the API spec for a built-in, extra, or dynamic CRD view, if any."""
+    if isinstance(view, ExplorerView):
+        return RESOURCE_SPECS.get(view)
+    extra = get_registry().get_view(view)
+    return None if extra is None else extra.api_spec
+
+
+def resource_spec(view: ViewId) -> ResourceApiSpec:
     """The API spec for a view, or ``ValueError`` for non-resource views."""
-    spec = RESOURCE_SPECS.get(view)
+    spec = maybe_resource_spec(view)
     if spec is None:
-        raise ValueError(f"{view.value} is not a Kubernetes resource")
+        raise ValueError(f"{_view_label(view)} is not a Kubernetes resource")
     return spec
 
 
@@ -549,6 +559,25 @@ def _parse_namespace(raw: Mapping[str, object], context: _ParseContext) -> Names
     )
 
 
+def _parse_crd(raw: Mapping[str, object], context: _ParseContext) -> CrdRow | None:
+    name = _str(_get(raw, "metadata", "name"))
+    if name is None:
+        return None
+    spec = _map(raw.get("spec"))
+    names = _map(spec.get("names"))
+    chosen = preferred_crd_version(_seq(spec.get("versions")))
+    version = "-" if chosen is None else _text(chosen.get("name"))
+    return CrdRow(
+        name=name,
+        group=_text(spec.get("group")),
+        version=version,
+        crd_kind=_text(names.get("kind")),
+        plural=_text(names.get("plural")),
+        scope=_text(spec.get("scope"), "Namespaced"),
+        age_seconds=context.age(raw),
+    )
+
+
 _RowParser: TypeAlias = "Callable[[Mapping[str, object], _ParseContext], ResourceRow | None]"
 
 _ROW_PARSERS: Mapping[ExplorerView, _RowParser] = {
@@ -560,11 +589,12 @@ _ROW_PARSERS: Mapping[ExplorerView, _RowParser] = {
     ExplorerView.PVC: _parse_pvc,
     ExplorerView.SECRETS: _parse_secret,
     ExplorerView.NAMESPACES: _parse_namespace,
+    ExplorerView.CRDS: _parse_crd,
 }
 
 
 def parse_row(
-    view: ExplorerView,
+    view: ViewId,
     raw: Mapping[str, object],
     *,
     now: datetime | None = None,
@@ -573,11 +603,17 @@ def parse_row(
     metrics: Mapping[str, Mapping[str, str]] | None = None,
 ) -> ResourceRow | None:
     """Parse one raw API object into a typed row (``None`` when unusable)."""
+    resolved_now = datetime.now(UTC) if now is None else now
+    if not isinstance(view, ExplorerView):
+        extra = get_registry().get_view(view)
+        if extra is None:
+            raise ValueError(f"{view} rows are not Kubernetes resources")
+        return extra.parse_row(raw, resolved_now)
     parser = _ROW_PARSERS.get(view)
     if parser is None:
         raise ValueError(f"{view.value} rows are not Kubernetes resources")
     context = _ParseContext(
-        now=datetime.now(UTC) if now is None else now,
+        now=resolved_now,
         current_namespace=current_namespace,
         hidden_patterns=hidden_patterns,
         metrics=metrics,
@@ -627,7 +663,7 @@ async def _pod_metrics(
 
 async def list_resources(
     client: KubeTransport,
-    view: ExplorerView,
+    view: ViewId,
     namespace: str,
     *,
     current_namespace: str | None = None,
@@ -636,16 +672,16 @@ async def list_resources(
     container_pod_name: str | None = None,
 ) -> ListResult[ResourceRow]:
     """List one explorer view for a namespace."""
-    if view is ExplorerView.CONTEXTS:
+    if view == ExplorerView.CONTEXTS:
         contexts: list[ResourceRow] = []
         contexts.extend(load_context_summaries())
         return ListResult(items=contexts, resource_version="")
     spec = resource_spec(view)
-    if view is ExplorerView.CONTAINERS:
+    if view == ExplorerView.CONTAINERS:
         return await _list_containers(client, namespace, pod_name=container_pod_name)
     metrics: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None
     payload: dict[str, object]
-    if view is ExplorerView.PODS:
+    if view == ExplorerView.PODS:
         payload, metrics = await asyncio.gather(
             client.get_json(resource_path(spec, namespace)),
             _pod_metrics(client, namespace),
@@ -667,7 +703,9 @@ async def list_resources(
                 metrics=usage,
             )
         except (KeyError, TypeError, ValueError) as error:
-            logger.warning("Skipping malformed %s %s: %s", view.value, _text(name, "?"), error)
+            logger.warning(
+                "Skipping malformed %s %s: %s", _view_label(view), _text(name, "?"), error
+            )
             continue
         if isinstance(row, NamespaceRow) and row.hidden and not row.current and not show_hidden:
             continue
@@ -732,7 +770,7 @@ async def list_namespaces(
 
 async def read_resource_raw(
     client: KubeTransport,
-    view: ExplorerView,
+    view: ViewId,
     namespace: str,
     name: str,
 ) -> dict[str, object]:
@@ -747,7 +785,7 @@ def dump_resource_yaml(raw: Mapping[str, object]) -> str:
 
 async def get_resource_yaml(
     client: KubeTransport,
-    view: ExplorerView,
+    view: ViewId,
     namespace: str,
     name: str,
 ) -> str:
@@ -797,7 +835,7 @@ async def _events(
 
 async def get_resource_events(
     client: KubeTransport,
-    view: ExplorerView,
+    view: ViewId,
     namespace: str,
     name: str,
 ) -> list[EventSummary]:
@@ -813,14 +851,14 @@ async def list_namespace_events(client: KubeTransport, namespace: str) -> list[E
 
 async def delete_resource(
     client: KubeTransport,
-    view: ExplorerView,
+    view: ViewId,
     namespace: str,
     name: str,
 ) -> None:
     """Delete one object (deleting a container row deletes its pod)."""
     spec = resource_spec(view)
     if not spec.deletable:
-        raise ValueError(f"Delete is not supported for {view.value}")
+        raise ValueError(f"Delete is not supported for {_view_label(view)}")
     await client.delete(resource_path(spec, namespace, name))
 
 
@@ -1048,7 +1086,7 @@ def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
     """The label/value pairs of the detail pane for one row variant."""
     match row:
         case PodRow():
-            return [
+            fields = [
                 ("status", row.status),
                 ("ready", f"{row.ready_count}/{row.total_count}"),
                 ("restarts", str(row.restarts)),
@@ -1067,9 +1105,9 @@ def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
                 ("owners", ", ".join(row.owners) or "-"),
             ]
         case DeploymentRow() | StatefulSetRow():
-            return _workload_fields(row)
+            fields = _workload_fields(row)
         case ContainerRow():
-            return [
+            fields = [
                 ("pod", row.pod),
                 ("ready", "yes" if row.ready else "no"),
                 ("state", row.state),
@@ -1079,7 +1117,7 @@ def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
                 ("memory", f"req {format_memory(row.mem_req_b)}"),
             ]
         case ServiceRow():
-            return [
+            fields = [
                 ("type", row.service_type),
                 ("cluster ip", row.cluster_ip),
                 ("ports", row.ports),
@@ -1087,7 +1125,7 @@ def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
                 ("age", format_age(row.age_seconds)),
             ]
         case PvcRow():
-            return [
+            fields = [
                 ("status", row.status),
                 ("volume", row.volume),
                 ("capacity", row.capacity),
@@ -1096,21 +1134,33 @@ def _detail_fields(row: ResourceRow) -> list[tuple[str, str]]:
                 ("age", format_age(row.age_seconds)),
             ]
         case SecretRow():
-            return [
+            fields = [
                 ("type", row.secret_type),
                 ("data items", str(row.data_items)),
                 ("immutable", "yes" if row.immutable else "no"),
                 ("age", format_age(row.age_seconds)),
             ]
         case NamespaceRow():
-            return [
+            fields = [
                 ("status", row.status),
                 ("age", format_age(row.age_seconds)),
                 ("current", "yes" if row.current else "no"),
                 ("hidden", "yes" if row.hidden else "no"),
             ]
+        case CrdRow():
+            fields = [
+                ("group", row.group),
+                ("version", row.version),
+                ("kind", row.crd_kind),
+                ("plural", row.plural),
+                ("scope", row.scope),
+                ("age", format_age(row.age_seconds)),
+            ]
+        case CustomRow():
+            fields = list(row.details) or [("kind", row.kind)]
         case _:
-            return _context_fields(row)
+            fields = _context_fields(row)
+    return fields
 
 
 def _context_fields(row: ContextRow) -> list[tuple[str, str]]:

@@ -1,0 +1,14 @@
+[project]
+name = "kuno-argo-rollouts"
+version = "0.1.0"
+description = "Argo Rollouts CRD views for kuno"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["kuno>=0.3.0"]
+
+[project.entry-points."kuno.extras"]
+argo-rollouts = "kuno_argo_rollouts:register"
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14"]
+build-backend = "uv_build"

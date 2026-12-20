@@ -49,6 +49,7 @@ def _suggest(raw: str) -> list[str]:
         (":pods", SwitchViewCmd(ExplorerView.PODS)),
         (":containers", SwitchViewCmd(ExplorerView.CONTAINERS)),
         (":contexts", SwitchViewCmd(ExplorerView.CONTEXTS)),
+        (":crds", SwitchViewCmd(ExplorerView.CRDS)),
         (":namespaces", SwitchViewCmd(ExplorerView.NAMESPACES)),
         (":pvc", SwitchViewCmd(ExplorerView.PVC)),
         (":secrets", SwitchViewCmd(ExplorerView.SECRETS)),
@@ -73,6 +74,8 @@ def test_parse_command_builds_every_command_variant(raw: str, expected: Command)
     [
         (":deploy", SwitchViewCmd(ExplorerView.DEPLOYMENTS)),
         (":deployments", SwitchViewCmd(ExplorerView.DEPLOYMENTS)),
+        (":crd", SwitchViewCmd(ExplorerView.CRDS)),
+        (":crds", SwitchViewCmd(ExplorerView.CRDS)),
         (":svc", SwitchViewCmd(ExplorerView.SERVICES)),
         (":services", SwitchViewCmd(ExplorerView.SERVICES)),
         (":sts", SwitchViewCmd(ExplorerView.STATEFULSETS)),
@@ -135,7 +138,7 @@ def test_command_names_are_unique_and_sorted() -> None:
     alias_count = sum(len(spec.aliases) for spec in COMMAND_SPECS)
 
     assert len(COMMAND_NAMES) == len(COMMAND_SPECS) + alias_count
-    assert len(COMMAND_NAMES) == 35
+    assert len(COMMAND_NAMES) == 37
     assert list(COMMAND_NAMES) == sorted(COMMAND_NAMES)
     assert len(set(COMMAND_NAMES)) == len(COMMAND_NAMES)
 
@@ -176,6 +179,7 @@ def test_suggest_commands_keeps_a_typed_colon() -> None:
     ("raw", "expected"),
     [
         ("co", ["config", "containers", "contexts"]),
+        ("cr", ["crd", "crds"]),
         ("de", ["del", "delete", "deploy", "deployments", "describe"]),
         ("in", ["info"]),
         ("sv", ["svc"]),

@@ -9,9 +9,10 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Input, Select, Static, Switch
 from typing_extensions import override
 
-from kuno.commands import COMMAND_DESCRIPTIONS
+from kuno.commands import active_command_descriptions
 from kuno.config import DEFAULT_THEME, effective_hidden_namespaces
-from kuno.models import ExplorerView, LogMode
+from kuno.ext import get_registry
+from kuno.models import ExplorerView, LogMode, ViewId
 from kuno.ui.chrome import KunoScreen
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 _VIEW_KEYS: dict[ExplorerView, str] = {
     ExplorerView.CONTAINERS: "Enter  Open logs\nl  Logs  ·  d  Describe",
     ExplorerView.CONTEXTS: "Enter  Switch context",
+    ExplorerView.CRDS: "Enter  Open resources\nd  Describe  ·  y  YAML",
     ExplorerView.NAMESPACES: "Enter  Switch namespace\nh  Show/hide hidden namespaces",
     ExplorerView.PODS: "Enter  Containers\nl  Logs  ·  d  Describe  ·  y  YAML",
     ExplorerView.DEPLOYMENTS: "Enter  Details\nl  Logs  ·  d  Describe  ·  y  YAML",
@@ -45,7 +47,7 @@ def _row(label: str, widget: Widget) -> Horizontal:
 
 
 def _command_grid(per_line: int = 2) -> str:
-    cells = [f"{name} {description}" for name, description in COMMAND_DESCRIPTIONS]
+    cells = [f"{name} {description}" for name, description in active_command_descriptions()]
     rows = [cells[start : start + per_line] for start in range(0, len(cells), per_line)]
     return "\n".join("  ·  ".join(row) for row in rows)
 
@@ -205,7 +207,7 @@ class ShortcutScreen(ModalScreen[None]):
 
     BINDINGS: ClassVar[list[BindingType]] = [("escape", "close", "Close"), ("q", "close", "Close")]
 
-    def __init__(self, current_view: ExplorerView, screen_name: str | None = None) -> None:
+    def __init__(self, current_view: ViewId, screen_name: str | None = None) -> None:
         super().__init__()
         self._view = current_view
         self._screen = screen_name
@@ -220,7 +222,22 @@ class ShortcutScreen(ModalScreen[None]):
 
     def _view_keys(self) -> str:
         screen = "" if self._screen is None else f" · {self._screen.upper()}"
-        return f"{self._view.value.upper()}{screen}\n{_VIEW_KEYS[self._view]}"
+        if isinstance(self._view, ExplorerView):
+            return f"{self._view.value.upper()}{screen}\n{_VIEW_KEYS[self._view]}"
+        extra = get_registry().get_view(self._view)
+        if extra is None:
+            return f"{self._view.upper()}{screen}\nEnter  Details"
+        hints: list[str] = [f"{action.key}  {action.label}" for action in extra.actions]
+        used_keys = {action.key for action in extra.actions}
+        for cap, key, label in (
+            ("logs", "l", "Logs"),
+            ("describe", "d", "Describe"),
+            ("yaml", "y", "YAML"),
+        ):
+            if cap in extra.capabilities and key not in used_keys:
+                hints.append(f"{key}  {label}")
+        body = "  ·  ".join(hints) if hints else "Enter  Details"
+        return f"{extra.title.upper()}{screen}\n{body}"
 
     def action_close(self) -> None:
         self.dismiss(None)

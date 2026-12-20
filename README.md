@@ -100,6 +100,7 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 | `:svc` / `:services` | switch to services view |
 | `:pvc` | switch to PVC view |
 | `:secrets` | switch to secrets view |
+| `:crds` / `:crd` | list cluster CRDs (opens installed extra view or generic printer-column view) |
 | `:contexts` | switch to contexts view |
 | `:namespaces` / `:ns [name]` / `:namespace [name]` | switch or set namespace |
 | `:ctx <name>` | switch context |
@@ -143,6 +144,33 @@ Press `:` to open the command bar, or `ctrl+p` for the Textual system command pa
 ### Manifest / Describe Screens
 
 `/` toggles search and `n` / `N` cycle matches. `[` and `]` jump between YAML keys at any nesting level. `j` / `k` / `h` / `l` scroll and `g` / `G` jump to top or bottom. In the YAML view, `y` copies the manifest and `r` reloads it.
+
+## CRD Extras
+
+Core kuno ships with `:crds` for browsing any CRD using its printer columns. Install optional first-class extra packages for richer views, tinting, drill-downs, and resource actions:
+
+```sh
+uv tool install "kuno[argocd]"
+uv tool install "kuno[argo-workflows]"
+uv tool install "kuno[argo]"   # bundle: argocd, argo-workflows, argo-rollouts
+uv tool install "kuno[all]"    # all 9 official extras
+```
+
+| extra | CRDs | commands / aliases |
+|---|---|---|
+| `argocd` | `Application`, `ApplicationSet`, `AppProject` | `:applications` (`:apps`, `:app`), `:applicationsets` (`:appsets`, `:appset`), `:appprojects` (`:appproj`) |
+| `argo-workflows` | `Workflow`, `CronWorkflow`, `WorkflowTemplate` | `:workflows` (`:wf`), `:cronworkflows` (`:cwf`), `:workflowtemplates` (`:wftmpl`) |
+| `argo-rollouts` | `Rollout`, `AnalysisRun` | `:rollouts` (`:ro`), `:analysisruns` (`:ar`) |
+| `traefik` | `IngressRoute`, `IngressRouteTCP`, `Middleware`, `TLSStore` | `:ingressroutes` (`:ir`, `:ingressroute`), `:ingressroutetcps` (`:irtcp`), `:middlewares` (`:mw`, `:middleware`), `:tlsstores` (`:tlsstore`) |
+| `cert-manager` | `Certificate`, `CertificateRequest`, `Issuer`, `ClusterIssuer`, `Challenge` | `:certificates` (`:cert`, `:certs`), `:certificaterequests` (`:cr`), `:issuers` (`:issuer`), `:clusterissuers` (`:cissuer`), `:challenges` (`:challenge`) |
+| `external-secrets` | `ExternalSecret`, `SecretStore`, `ClusterSecretStore` | `:externalsecrets` (`:es`, `:extsecret`), `:secretstores` (`:ss`), `:clustersecretstores` (`:css`) |
+| `gateway-api` | `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant` | `:gateways` (`:gtw`, `:gw`), `:httproutes` (`:httproute`), `:grpcroutes` (`:grpcroute`), `:referencegrants` (`:refgrant`) |
+| `prometheus` | `ServiceMonitor`, `PodMonitor`, `PrometheusRule`, `Alertmanager` | `:servicemonitors` (`:sm`, `:smon`), `:podmonitors` (`:pm`, `:pmon`), `:prometheusrules` (`:promrule`, `:prules`), `:alertmanagers` (`:am`) |
+| `keda` | `ScaledObject`, `ScaledJob`, `TriggerAuthentication` | `:scaledobjects` (`:so`, `:keda`), `:scaledjobs` (`:sj`), `:triggerauthentications` (`:ta`) |
+| `argo` | bundle | installs `argocd`, `argo-workflows`, `argo-rollouts` |
+| `all` | bundle | installs all 9 official extras |
+
+Third-party extras implement `register(registry)` using the public `kuno.ext` SDK and expose it under `[project.entry-points."kuno.extras"]`. When installed in the same environment, kuno discovers them automatically on startup.
 
 ## Configuration
 

@@ -36,6 +36,29 @@ dependencies = [
 [project.scripts]
 kuno = "kuno.cli:main"
 
+[project.optional-dependencies]
+argocd = ["kuno-argocd>=0.1.0"]
+argo-workflows = ["kuno-argo-workflows>=0.1.0"]
+argo-rollouts = ["kuno-argo-rollouts>=0.1.0"]
+argo = ["kuno-argocd>=0.1.0", "kuno-argo-workflows>=0.1.0", "kuno-argo-rollouts>=0.1.0"]
+traefik = ["kuno-traefik>=0.1.0"]
+cert-manager = ["kuno-cert-manager>=0.1.0"]
+external-secrets = ["kuno-external-secrets>=0.1.0"]
+gateway-api = ["kuno-gateway-api>=0.1.0"]
+prometheus = ["kuno-prometheus>=0.1.0"]
+keda = ["kuno-keda>=0.1.0"]
+all = [
+    "kuno-argocd>=0.1.0",
+    "kuno-argo-workflows>=0.1.0",
+    "kuno-argo-rollouts>=0.1.0",
+    "kuno-traefik>=0.1.0",
+    "kuno-cert-manager>=0.1.0",
+    "kuno-external-secrets>=0.1.0",
+    "kuno-gateway-api>=0.1.0",
+    "kuno-prometheus>=0.1.0",
+    "kuno-keda>=0.1.0",
+]
+
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14"]
 build-backend = "uv_build"
@@ -48,6 +71,21 @@ dev = [
     "ty>=1.4.0",
 ]
 
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+kuno = { workspace = true }
+kuno-argocd = { workspace = true }
+kuno-argo-workflows = { workspace = true }
+kuno-argo-rollouts = { workspace = true }
+kuno-traefik = { workspace = true }
+kuno-cert-manager = { workspace = true }
+kuno-external-secrets = { workspace = true }
+kuno-gateway-api = { workspace = true }
+kuno-prometheus = { workspace = true }
+kuno-keda = { workspace = true }
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
@@ -56,7 +94,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "packages"]
 target-version = "py311"
 
 [tool.ruff.lint]
@@ -126,10 +164,22 @@ known-first-party = ["kuno"]
 [tool.ty.environment]
 python = ".venv"
 python-version = "3.11"
-root = ["./src", "."]
+root = [
+    "./src",
+    ".",
+    "./packages/kuno-argocd/src",
+    "./packages/kuno-argo-workflows/src",
+    "./packages/kuno-argo-rollouts/src",
+    "./packages/kuno-traefik/src",
+    "./packages/kuno-cert-manager/src",
+    "./packages/kuno-external-secrets/src",
+    "./packages/kuno-gateway-api/src",
+    "./packages/kuno-prometheus/src",
+    "./packages/kuno-keda/src",
+]
 
 [tool.ty.src]
-include = ["src", "tests"]
+include = ["src", "tests", "packages"]
 
 [tool.ty.rules]
 blanket-ignore-comment = "error"

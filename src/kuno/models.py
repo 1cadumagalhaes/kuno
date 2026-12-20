@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 class ExplorerView(StrEnum):
     CONTAINERS = "containers"
     CONTEXTS = "contexts"
+    CRDS = "crds"
     NAMESPACES = "namespaces"
     PODS = "pods"
     DEPLOYMENTS = "deployments"
@@ -17,6 +21,9 @@ class ExplorerView(StrEnum):
     SERVICES = "services"
     PVC = "pvc"
     SECRETS = "secrets"
+
+
+ViewId: TypeAlias = ExplorerView | str
 
 
 class LogMode(StrEnum):
@@ -154,10 +161,36 @@ class SecretRow:
     kind: Literal["secret"] = "secret"
 
 
+@dataclass(frozen=True, slots=True)
+class CrdRow:
+    name: str
+    group: str
+    version: str
+    crd_kind: str
+    plural: str
+    scope: str
+    age_seconds: int | None
+    kind: Literal["crd"] = "crd"
+
+
+@dataclass(frozen=True, slots=True)
+class CustomRow:
+    name: str
+    kind: str
+    namespace: str = ""
+    cells: Mapping[str, str | tuple[str, str]] = field(default_factory=dict)
+    sort_values: Mapping[str, int | str] = field(default_factory=dict)
+    details: tuple[tuple[str, str], ...] = ()
+    name_style: str = ""
+    raw: Mapping[str, object] = field(default_factory=dict)
+
+
 ResourceRow: TypeAlias = (
     PodRow
     | ContainerRow
     | ContextRow
+    | CrdRow
+    | CustomRow
     | NamespaceRow
     | DeploymentRow
     | StatefulSetRow
@@ -189,7 +222,7 @@ class PodSource:
 
 @dataclass(frozen=True, slots=True)
 class WorkloadSource:
-    workload_kind: Literal["deployment", "statefulset"]
+    workload_kind: Literal["deployment", "statefulset", "workflow"]
     name: str
     pod_names: tuple[str, ...]
     namespace: str

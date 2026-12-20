@@ -1,0 +1,14 @@
+[project]
+name = "kuno-argo-workflows"
+version = "0.1.0"
+description = "Argo Workflows CRD views and actions for kuno"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["kuno>=0.3.0"]
+
+[project.entry-points."kuno.extras"]
+argo-workflows = "kuno_argo_workflows:register"
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14"]
+build-backend = "uv_build"

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Generic, TypeAlias, TypeVar
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual.coordinate import Coordinate
 
@@ -18,6 +19,11 @@ CellSpec: TypeAlias = str | tuple[str, str]
 """A cell as plain text, or as ``(plain_text, style)``."""
 
 RowT = TypeVar("RowT")
+
+
+def _plain_text(spec: CellSpec) -> str:
+    """Return the plain text portion of a cell spec."""
+    return spec[0] if isinstance(spec, tuple) else spec
 
 
 def cell_to_renderable(spec: CellSpec) -> str | Text:
@@ -104,6 +110,14 @@ class TableSync(Generic[RowT]):
                 specs = self._row_specs(rows[key], key, pending)
                 self.table.add_row(*(cell_to_renderable(spec) for spec in specs), key=key)
                 rendered[key] = specs
+            for column_index, column in enumerate(self.table.ordered_columns):
+                if not column.auto_width:
+                    continue
+                max_width = max(
+                    (cell_len(_plain_text(specs[column_index])) for specs in rendered.values()),
+                    default=0,
+                )
+                column.content_width = max(cell_len(column.label.plain), max_width)
         self._rendered_cells = rendered
         self._ordered_keys = order
 

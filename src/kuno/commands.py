@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
-from kuno.models import ExplorerView
+from kuno.ext import get_registry
+from kuno.models import ExplorerView, ViewId
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -38,8 +39,14 @@ class SimpleCmd:
 
 @dataclass(frozen=True, slots=True)
 class SwitchViewCmd:
-    view: ExplorerView
+    view: ViewId
     kind: Literal["switch-view"] = "switch-view"
+
+
+@dataclass(frozen=True, slots=True)
+class ExtraActionCmd:
+    action_command: str
+    kind: Literal["extra-action"] = "extra-action"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +82,7 @@ class SetInfoCmd:
 Command: TypeAlias = (
     SimpleCmd
     | SwitchViewCmd
+    | ExtraActionCmd
     | SwitchContextCmd
     | SwitchNamespaceCmd
     | ClearPodsCmd
@@ -138,6 +146,12 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     CommandSpec(
         "contexts", "List Kubernetes contexts", _fixed(SwitchViewCmd(ExplorerView.CONTEXTS))
     ),
+    CommandSpec(
+        "crds",
+        "List custom resource definitions",
+        _fixed(SwitchViewCmd(ExplorerView.CRDS)),
+        aliases=("crd",),
+    ),
     CommandSpec("ctx", "Switch to the given context", _context, "context"),
     CommandSpec(
         "del", "Delete the selected resource", _fixed(SimpleCmd("delete")), aliases=("delete",)
@@ -194,6 +208,69 @@ COMMAND_DESCRIPTIONS: tuple[tuple[str, str], ...] = tuple(
 )
 
 
+def _extra_command_specs() -> list[CommandSpec]:
+    """Build command specs for registered extras, skipping collisions with core."""
+    taken = set(_SPECS_BY_NAME)
+    specs: list[CommandSpec] = []
+    for extra in get_registry().all_extras():
+        primary = extra.command.strip().lower()
+        if primary and primary not in taken:
+            taken.add(primary)
+            aliases: list[str] = []
+            for raw_alias in extra.aliases:
+                alias = raw_alias.strip().lower()
+                if alias and alias not in taken:
+                    taken.add(alias)
+                    aliases.append(alias)
+            specs.append(
+                CommandSpec(
+                    primary,
+                    extra.description or f"List {extra.title.lower()}",
+                    _fixed(SwitchViewCmd(extra.view_id)),
+                    aliases=tuple(aliases),
+                )
+            )
+        for action in extra.actions:
+            if action.command is None:
+                continue
+            cmd = action.command.strip().lower()
+            if cmd and cmd not in taken:
+                taken.add(cmd)
+                specs.append(CommandSpec(cmd, action.label, _fixed(ExtraActionCmd(cmd))))
+    return specs
+
+
+def active_command_specs() -> tuple[CommandSpec, ...]:
+    """Return core command specs merged with registered extra commands."""
+    extras = _extra_command_specs()
+    if not extras:
+        return COMMAND_SPECS
+    return tuple(sorted((*COMMAND_SPECS, *extras), key=lambda spec: spec.name))
+
+
+def _active_specs_by_name() -> dict[str, CommandSpec]:
+    specs = active_command_specs()
+    if specs is COMMAND_SPECS:
+        return _SPECS_BY_NAME
+    return {name: spec for spec in specs for name in (spec.name, *spec.aliases)}
+
+
+def active_command_names() -> tuple[str, ...]:
+    """Return sorted command names and aliases across core and registered extras."""
+    specs = _active_specs_by_name()
+    if specs is _SPECS_BY_NAME:
+        return COMMAND_NAMES
+    return tuple(sorted(specs))
+
+
+def active_command_descriptions() -> tuple[tuple[str, str], ...]:
+    """Return display descriptions for core and registered extra commands."""
+    specs = active_command_specs()
+    if specs is COMMAND_SPECS:
+        return COMMAND_DESCRIPTIONS
+    return tuple((f":{spec.name}{_LABELS[spec.argument]}", spec.description) for spec in specs)
+
+
 def parse_command(raw: str) -> Command:
     """Parse a command line such as ``:pods`` or ``:ctx prod`` into a typed command."""
     text = raw.strip().removeprefix(":").strip()
@@ -202,7 +279,7 @@ def parse_command(raw: str) -> Command:
     parts = text.split(maxsplit=1)
     token = parts[0].lower()
     argument = parts[1].strip() if len(parts) > 1 else ""
-    spec = _SPECS_BY_NAME.get(token)
+    spec = _active_specs_by_name().get(token)
     if spec is None:
         raise ValueError(f"Unknown command: {token}")
     if spec.argument == "none" and argument:
@@ -225,11 +302,12 @@ def suggest_commands(
     body = (leading[1:] if prefix else leading).lstrip().replace("\t", " ")
     token, separator, rest = body.partition(" ")
     token = token.lower()
+    names = active_command_names()
     if token == "":
-        return [f"{prefix}{name}" for name in COMMAND_NAMES]
+        return [f"{prefix}{name}" for name in names]
     if separator == "":
-        return [f"{prefix}{name}" for name in COMMAND_NAMES if name.startswith(token)]
-    spec = _SPECS_BY_NAME.get(token)
+        return [f"{prefix}{name}" for name in names if name.startswith(token)]
+    spec = _active_specs_by_name().get(token)
     if spec is None:
         return []
     taken = rest.strip().lower()
